@@ -1,0 +1,25 @@
+{
+  "version": 2,
+  "dgSpecHash": "YxUwEYZSIbs=",
+  "success": false,
+  "projectFilePath": "/home/claude/DocMaster/src/DocMaster.Demo/DocMaster.Demo.csproj",
+  "expectedPackageFiles": [],
+  "logs": [
+    {
+      "code": "NU1301",
+      "level": "Error",
+      "message": "Unable to load the service index for source https://api.nuget.org/v3/index.json.\n  The proxy tunnel request to proxy 'http://127.0.0.1:38627/' failed with status code '403'.\"",
+      "projectPath": "/home/claude/DocMaster/src/DocMaster.Demo/DocMaster.Demo.csproj",
+      "filePath": "/home/claude/DocMaster/src/DocMaster.Demo/DocMaster.Demo.csproj",
+      "targetGraphs": []
+    },
+    {
+      "code": "NU1301",
+      "level": "Error",
+      "message": "Unable to load the service index for source https://api.nuget.org/v3/index.json.\n  The proxy tunnel request to proxy 'http://127.0.0.1:38627/' failed with status code '403'.\"",
+      "projectPath": "/home/claude/DocMaster/src/DocMaster.Demo/DocMaster.Demo.csproj",
+      "filePath": "/home/claude/DocMaster/src/DocMaster.Demo/DocMaster.Demo.csproj",
+      "targetGraphs": []
+    }
+  ]
+}

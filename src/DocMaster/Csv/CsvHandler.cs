@@ -1,0 +1,295 @@
+using System.Globalization;
+using System.Text;
+using CsvHelper;
+using CsvHelper.Configuration;
+using DocMaster.Common;
+using DocMaster.Excel;
+
+namespace DocMaster.Csv;
+
+/// <summary>
+/// Handler for CSV and TSV files
+/// </summary>
+public class CsvHandler : IDocumentHandler, IDocumentCreator
+{
+    public IReadOnlyList<DocumentType> SupportedTypes =>
+        new[] { DocumentType.Csv, DocumentType.Tsv }.ToList().AsReadOnly();
+
+    public bool CanHandle(string filePath)
+    {
+        var ext = Path.GetExtension(filePath).ToLowerInvariant();
+        return ext == ".csv" || ext == ".tsv";
+    }
+
+    /// <summary>
+    /// Get metadata from a CSV file
+    /// </summary>
+    public DocumentMetadata GetMetadata(string filePath)
+    {
+        var metadata = new DocumentMetadata
+        {
+            FileName = Path.GetFileName(filePath),
+            DocumentType = DocumentTypeHelper.FromExtension(filePath),
+            FileSizeBytes = new FileInfo(filePath).Length,
+            IsPasswordProtected = false
+        };
+
+        try
+        {
+            var rowCount = GetRowCount(filePath);
+            var headers = GetHeaders(filePath);
+            metadata.CustomProperties["RowCount"] = rowCount.ToString();
+            metadata.CustomProperties["ColumnCount"] = headers.Count.ToString();
+            metadata.CustomProperties["Delimiter"] = DetectDelimiter(filePath);
+        }
+        catch
+        {
+            // Minimal metadata if parsing fails
+        }
+
+        return metadata;
+    }
+
+    /// <summary>
+    /// Extract all text from the CSV
+    /// </summary>
+    public string ExtractText(string filePath)
+    {
+        return File.ReadAllText(filePath);
+    }
+
+    /// <summary>
+    /// Read CSV as a list of dictionaries (column name -> value)
+    /// </summary>
+    public List<Dictionary<string, string>> ReadAsRecords(string filePath, string? delimiter = null)
+    {
+        delimiter ??= DetectDelimiter(filePath);
+        var config = new CsvConfiguration(CultureInfo.InvariantCulture)
+        {
+            Delimiter = delimiter,
+            HasHeaderRecord = true,
+            MissingFieldFound = null
+        };
+
+        using var reader = new StreamReader(filePath);
+        using var csv = new CsvReader(reader, config);
+
+        var records = new List<Dictionary<string, string>>();
+        csv.Read();
+        csv.ReadHeader();
+
+        while (csv.Read())
+        {
+            var record = new Dictionary<string, string>();
+            foreach (var header in csv.HeaderRecord ?? Array.Empty<string>())
+            {
+                record[header] = csv.GetField(header) ?? "";
+            }
+            records.Add(record);
+        }
+
+        return records;
+    }
+
+    /// <summary>
+    /// Read CSV as a 2D grid (including header row)
+    /// </summary>
+    public List<List<string>> ReadAsGrid(string filePath, string? delimiter = null)
+    {
+        delimiter ??= DetectDelimiter(filePath);
+        var config = new CsvConfiguration(CultureInfo.InvariantCulture)
+        {
+            Delimiter = delimiter,
+            HasHeaderRecord = false
+        };
+
+        var result = new List<List<string>>();
+        using var reader = new StreamReader(filePath);
+        using var csv = new CsvReader(reader, config);
+
+        while (csv.Read())
+        {
+            var row = new List<string>();
+            for (int i = 0; csv.TryGetField<string>(i, out var field); i++)
+            {
+                row.Add(field ?? "");
+            }
+            result.Add(row);
+        }
+
+        return result;
+    }
+
+    /// <summary>
+    /// Get column headers
+    /// </summary>
+    public List<string> GetHeaders(string filePath, string? delimiter = null)
+    {
+        delimiter ??= DetectDelimiter(filePath);
+        var config = new CsvConfiguration(CultureInfo.InvariantCulture)
+        {
+            Delimiter = delimiter,
+            HasHeaderRecord = true
+        };
+
+        using var reader = new StreamReader(filePath);
+        using var csv = new CsvReader(reader, config);
+        csv.Read();
+        csv.ReadHeader();
+        return csv.HeaderRecord?.ToList() ?? new List<string>();
+    }
+
+    /// <summary>
+    /// Get the number of data rows (excluding header)
+    /// </summary>
+    public int GetRowCount(string filePath)
+    {
+        var lines = File.ReadAllLines(filePath);
+        return Math.Max(0, lines.Length - 1);
+    }
+
+    /// <summary>
+    /// Create an empty CSV file with just a header row
+    /// </summary>
+    public DocumentResult CreateEmpty(string outputPath)
+    {
+        try
+        {
+            File.WriteAllText(outputPath, "");
+            return DocumentResult.Ok("Empty CSV file created.", outputPath);
+        }
+        catch (Exception ex)
+        {
+            return DocumentResult.Fail($"Failed to create CSV: {ex.Message}");
+        }
+    }
+
+    /// <summary>
+    /// Create a CSV from a list of records (dictionaries)
+    /// </summary>
+    public DocumentResult CreateFromRecords(string outputPath, List<Dictionary<string, string>> records, string delimiter = ",")
+    {
+        try
+        {
+            if (records.Count == 0)
+            {
+                File.WriteAllText(outputPath, "");
+                return DocumentResult.Ok("Empty CSV created (no records).", outputPath);
+            }
+
+            var headers = records[0].Keys.ToList();
+            var sb = new StringBuilder();
+            sb.AppendLine(string.Join(delimiter, headers.Select(h => EscapeField(h, delimiter))));
+
+            foreach (var record in records)
+            {
+                var values = headers.Select(h => EscapeField(record.GetValueOrDefault(h, ""), delimiter));
+                sb.AppendLine(string.Join(delimiter, values));
+            }
+
+            File.WriteAllText(outputPath, sb.ToString());
+            return DocumentResult.Ok($"CSV created with {records.Count} records.", outputPath);
+        }
+        catch (Exception ex)
+        {
+            return DocumentResult.Fail($"Failed to create CSV: {ex.Message}");
+        }
+    }
+
+    /// <summary>
+    /// Create a CSV from a 2D grid
+    /// </summary>
+    public DocumentResult CreateFromGrid(string outputPath, List<List<string>> grid, string delimiter = ",")
+    {
+        try
+        {
+            var sb = new StringBuilder();
+            foreach (var row in grid)
+            {
+                sb.AppendLine(string.Join(delimiter, row.Select(f => EscapeField(f, delimiter))));
+            }
+            File.WriteAllText(outputPath, sb.ToString());
+            return DocumentResult.Ok($"CSV created with {grid.Count} rows.", outputPath);
+        }
+        catch (Exception ex)
+        {
+            return DocumentResult.Fail($"Failed: {ex.Message}");
+        }
+    }
+
+    /// <summary>
+    /// Convert CSV to Excel format
+    /// </summary>
+    public DocumentResult ConvertToExcel(string csvPath, string xlsxPath, string? delimiter = null)
+    {
+        try
+        {
+            var grid = ReadAsGrid(csvPath, delimiter);
+            var excelHandler = new ExcelHandler();
+            return excelHandler.CreateFromData(xlsxPath, grid);
+        }
+        catch (Exception ex)
+        {
+            return DocumentResult.Fail($"Conversion failed: {ex.Message}");
+        }
+    }
+
+    /// <summary>
+    /// Convert between delimiters (e.g., CSV to TSV)
+    /// </summary>
+    public DocumentResult ConvertDelimiter(string inputPath, string outputPath, string fromDelimiter, string toDelimiter)
+    {
+        try
+        {
+            var grid = ReadAsGrid(inputPath, fromDelimiter);
+            return CreateFromGrid(outputPath, grid, toDelimiter);
+        }
+        catch (Exception ex)
+        {
+            return DocumentResult.Fail($"Conversion failed: {ex.Message}");
+        }
+    }
+
+    /// <summary>
+    /// Filter records based on a column value predicate
+    /// </summary>
+    public List<Dictionary<string, string>> FilterRecords(string filePath, string column, Func<string, bool> predicate)
+    {
+        var records = ReadAsRecords(filePath);
+        return records.Where(r => r.ContainsKey(column) && predicate(r[column])).ToList();
+    }
+
+    /// <summary>
+    /// Sort records by a column
+    /// </summary>
+    public List<Dictionary<string, string>> SortRecords(string filePath, string column, bool ascending = true)
+    {
+        var records = ReadAsRecords(filePath);
+        return ascending
+            ? records.OrderBy(r => r.GetValueOrDefault(column, "")).ToList()
+            : records.OrderByDescending(r => r.GetValueOrDefault(column, "")).ToList();
+    }
+
+    /// <summary>
+    /// Auto-detect the delimiter used in a CSV file
+    /// </summary>
+    public string DetectDelimiter(string filePath)
+    {
+        var firstLine = File.ReadLines(filePath).FirstOrDefault() ?? "";
+        var delimiters = new[] { ",", "\t", ";", "|" };
+        var counts = delimiters.Select(d => (Delimiter: d, Count: firstLine.Split(d).Length - 1));
+        return counts.OrderByDescending(c => c.Count).First().Delimiter;
+    }
+
+    /// <summary>
+    /// Escape a field value for CSV output
+    /// </summary>
+    public static string EscapeField(string field, string delimiter)
+    {
+        if (field.Contains(delimiter) || field.Contains('"') || field.Contains('\n') || field.Contains('\r'))
+        {
+            return $"\"{field.Replace("\"", "\"\"")}\"";
+        }
+        return field;
+    }
+}

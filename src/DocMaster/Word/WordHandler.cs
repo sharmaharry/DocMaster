@@ -1,0 +1,493 @@
+using System.IO.Packaging;
+using System.Text;
+using System.Xml;
+using DocumentFormat.OpenXml;
+using DocumentFormat.OpenXml.Packaging;
+using DocumentFormat.OpenXml.Wordprocessing;
+using DocMaster.Common;
+
+namespace DocMaster.Word;
+
+/// <summary>
+/// Options for creating Word documents
+/// </summary>
+public class WordDocumentOptions
+{
+    public string? Title { get; set; }
+    public string? Author { get; set; }
+    public string? Subject { get; set; }
+    public string? Description { get; set; }
+    public string FontName { get; set; } = "Calibri";
+    public int FontSize { get; set; } = 11;
+    public double PageWidthInches { get; set; } = 8.5;
+    public double PageHeightInches { get; set; } = 11;
+    public double MarginTopInches { get; set; } = 1;
+    public double MarginBottomInches { get; set; } = 1;
+    public double MarginLeftInches { get; set; } = 1;
+    public double MarginRightInches { get; set; } = 1;
+}
+
+/// <summary>
+/// Handler for DOCX and DOCM documents
+/// </summary>
+public class WordHandler : IDocumentHandler, IPasswordRemover, IDocumentCreator
+{
+    public IReadOnlyList<DocumentType> SupportedTypes =>
+        new[] { DocumentType.Docx, DocumentType.Docm }.ToList().AsReadOnly();
+
+    public bool CanHandle(string filePath)
+    {
+        var ext = Path.GetExtension(filePath).ToLowerInvariant();
+        return ext == ".docx" || ext == ".docm";
+    }
+
+    /// <summary>
+    /// Get metadata from a Word document
+    /// </summary>
+    public DocumentMetadata GetMetadata(string filePath)
+    {
+        var metadata = new DocumentMetadata
+        {
+            FileName = Path.GetFileName(filePath),
+            DocumentType = DocumentTypeHelper.FromExtension(filePath),
+            FileSizeBytes = new FileInfo(filePath).Length
+        };
+
+        if (IsFileEncrypted(filePath))
+        {
+            metadata.IsPasswordProtected = true;
+            return metadata;
+        }
+
+        try
+        {
+            using var doc = WordprocessingDocument.Open(filePath, false);
+            var props = doc.PackageProperties;
+            metadata.Title = props.Title;
+            metadata.Author = props.Creator;
+            metadata.Subject = props.Subject;
+            metadata.Description = props.Description;
+            metadata.CreatedDate = props.Created;
+            metadata.ModifiedDate = props.Modified;
+            metadata.IsPasswordProtected = IsProtectedInternal(doc);
+        }
+        catch
+        {
+            metadata.IsPasswordProtected = true;
+        }
+
+        return metadata;
+    }
+
+    /// <summary>
+    /// Extract all text from a Word document including headers, body, tables, and footers
+    /// </summary>
+    public string ExtractText(string filePath)
+    {
+        if (IsFileEncrypted(filePath))
+            throw new InvalidOperationException("File is encrypted. Provide password to decrypt first.");
+
+        var sb = new StringBuilder();
+        using var doc = WordprocessingDocument.Open(filePath, false);
+        var body = doc.MainDocumentPart?.Document?.Body;
+
+        if (body == null) return string.Empty;
+
+        // Extract headers
+        foreach (var headerPart in doc.MainDocumentPart?.HeaderParts ?? Enumerable.Empty<HeaderPart>())
+        {
+            sb.AppendLine(headerPart.Header.InnerText);
+        }
+
+        // Extract body text
+        foreach (var element in body.Elements())
+        {
+            if (element is Paragraph para)
+            {
+                sb.AppendLine(para.InnerText);
+            }
+            else if (element is Table table)
+            {
+                foreach (var row in table.Elements<TableRow>())
+                {
+                    var cells = row.Elements<TableCell>().Select(c => c.InnerText);
+                    sb.AppendLine(string.Join("\t", cells));
+                }
+            }
+        }
+
+        // Extract footers
+        foreach (var footerPart in doc.MainDocumentPart?.FooterParts ?? Enumerable.Empty<FooterPart>())
+        {
+            sb.AppendLine(footerPart.Footer.InnerText);
+        }
+
+        return sb.ToString().Trim();
+    }
+
+    /// <summary>
+    /// Get the number of paragraphs in the document
+    /// </summary>
+    public int GetParagraphCount(string filePath)
+    {
+        using var doc = WordprocessingDocument.Open(filePath, false);
+        return doc.MainDocumentPart?.Document?.Body?.Elements<Paragraph>().Count() ?? 0;
+    }
+
+    /// <summary>
+    /// Get approximate word count
+    /// </summary>
+    public int GetWordCount(string filePath)
+    {
+        var text = ExtractText(filePath);
+        return text.Split(new[] { ' ', '\t', '\n', '\r' }, StringSplitOptions.RemoveEmptyEntries).Length;
+    }
+
+    /// <summary>
+    /// Get all paragraphs as a list of strings
+    /// </summary>
+    public List<string> GetParagraphs(string filePath)
+    {
+        using var doc = WordprocessingDocument.Open(filePath, false);
+        return doc.MainDocumentPart?.Document?.Body?
+            .Elements<Paragraph>()
+            .Select(p => p.InnerText)
+            .Where(t => !string.IsNullOrWhiteSpace(t))
+            .ToList() ?? new List<string>();
+    }
+
+    /// <summary>
+    /// Create an empty Word document
+    /// </summary>
+    public DocumentResult CreateEmpty(string outputPath)
+    {
+        try
+        {
+            using var doc = WordprocessingDocument.Create(outputPath, WordprocessingDocumentType.Document);
+            var mainPart = doc.AddMainDocumentPart();
+            mainPart.Document = new Document(new Body());
+            mainPart.Document.Save();
+            return DocumentResult.Ok("Empty Word document created.", outputPath);
+        }
+        catch (Exception ex)
+        {
+            return DocumentResult.Fail($"Failed to create document: {ex.Message}");
+        }
+    }
+
+    /// <summary>
+    /// Create a Word document with text content and options
+    /// </summary>
+    public DocumentResult CreateWithContent(string outputPath, string content, WordDocumentOptions? options = null)
+    {
+        options ??= new WordDocumentOptions();
+        try
+        {
+            var docType = Path.GetExtension(outputPath).ToLowerInvariant() == ".docm"
+                ? WordprocessingDocumentType.MacroEnabledDocument
+                : WordprocessingDocumentType.Document;
+
+            using var doc = WordprocessingDocument.Create(outputPath, docType);
+            var mainPart = doc.AddMainDocumentPart();
+            var body = new Body();
+
+            // Add page settings
+            var sectionProps = new SectionProperties(
+                new PageSize
+                {
+                    Width = (UInt32Value)(uint)(options.PageWidthInches * 1440),
+                    Height = (UInt32Value)(uint)(options.PageHeightInches * 1440)
+                },
+                new PageMargin
+                {
+                    Top = (int)(options.MarginTopInches * 1440),
+                    Bottom = (int)(options.MarginBottomInches * 1440),
+                    Left = (UInt32Value)(uint)(options.MarginLeftInches * 1440),
+                    Right = (UInt32Value)(uint)(options.MarginRightInches * 1440)
+                }
+            );
+
+            // Add content paragraphs
+            var lines = content.Split('\n');
+            foreach (var line in lines)
+            {
+                var run = new Run(new Text(line) { Space = SpaceProcessingModeValues.Preserve });
+                run.RunProperties = new RunProperties(
+                    new RunFonts { Ascii = options.FontName, HighAnsi = options.FontName },
+                    new FontSize { Val = (options.FontSize * 2).ToString() }
+                );
+                body.AppendChild(new Paragraph(run));
+            }
+
+            body.AppendChild(sectionProps);
+            mainPart.Document = new Document(body);
+
+            // Set properties
+            if (!string.IsNullOrEmpty(options.Title)) doc.PackageProperties.Title = options.Title;
+            if (!string.IsNullOrEmpty(options.Author)) doc.PackageProperties.Creator = options.Author;
+            if (!string.IsNullOrEmpty(options.Subject)) doc.PackageProperties.Subject = options.Subject;
+            if (!string.IsNullOrEmpty(options.Description)) doc.PackageProperties.Description = options.Description;
+
+            mainPart.Document.Save();
+            return DocumentResult.Ok("Word document created with content.", outputPath);
+        }
+        catch (Exception ex)
+        {
+            return DocumentResult.Fail($"Failed to create document: {ex.Message}");
+        }
+    }
+
+    /// <summary>
+    /// Find and replace text in a Word document
+    /// </summary>
+    public DocumentResult FindAndReplace(string inputPath, string outputPath, string find, string replace)
+    {
+        try
+        {
+            File.Copy(inputPath, outputPath, true);
+            using var doc = WordprocessingDocument.Open(outputPath, true);
+            var body = doc.MainDocumentPart?.Document?.Body;
+            if (body == null) return DocumentResult.Fail("Document body not found.");
+
+            foreach (var text in body.Descendants<Text>())
+            {
+                if (text.Text.Contains(find))
+                    text.Text = text.Text.Replace(find, replace);
+            }
+
+            doc.MainDocumentPart!.Document.Save();
+            return DocumentResult.Ok($"Replaced '{find}' with '{replace}'.", outputPath);
+        }
+        catch (Exception ex)
+        {
+            return DocumentResult.Fail($"Find and replace failed: {ex.Message}");
+        }
+    }
+
+    /// <summary>
+    /// Merge multiple Word documents into one
+    /// </summary>
+    public DocumentResult MergeDocuments(IEnumerable<string> inputPaths, string outputPath)
+    {
+        try
+        {
+            var paths = inputPaths.ToList();
+            if (paths.Count == 0) return DocumentResult.Fail("No input files provided.");
+
+            File.Copy(paths[0], outputPath, true);
+            using var mainDoc = WordprocessingDocument.Open(outputPath, true);
+            var mainBody = mainDoc.MainDocumentPart!.Document.Body!;
+
+            // Remove section properties from main body for merging
+            var mainSection = mainBody.Elements<SectionProperties>().FirstOrDefault();
+
+            for (int i = 1; i < paths.Count; i++)
+            {
+                // Add page break before each merged document
+                mainBody.AppendChild(new Paragraph(
+                    new Run(new Break { Type = BreakValues.Page })));
+
+                using var srcDoc = WordprocessingDocument.Open(paths[i], false);
+                var srcBody = srcDoc.MainDocumentPart?.Document?.Body;
+                if (srcBody == null) continue;
+
+                foreach (var element in srcBody.Elements().ToList())
+                {
+                    if (element is SectionProperties) continue;
+                    mainBody.AppendChild(element.CloneNode(true));
+                }
+            }
+
+            if (mainSection != null)
+            {
+                mainBody.AppendChild(mainSection.CloneNode(true));
+            }
+
+            mainDoc.MainDocumentPart!.Document.Save();
+            return DocumentResult.Ok($"Merged {paths.Count} documents.", outputPath);
+        }
+        catch (Exception ex)
+        {
+            return DocumentResult.Fail($"Merge failed: {ex.Message}");
+        }
+    }
+
+    /// <summary>
+    /// Check if the document has any protection
+    /// </summary>
+    public bool IsProtected(string filePath)
+    {
+        if (IsFileEncrypted(filePath)) return true;
+        try
+        {
+            using var doc = WordprocessingDocument.Open(filePath, false);
+            return IsProtectedInternal(doc);
+        }
+        catch
+        {
+            return true;
+        }
+    }
+
+    private bool IsProtectedInternal(WordprocessingDocument doc)
+    {
+        var settings = doc.MainDocumentPart?.DocumentSettingsPart?.Settings;
+        if (settings == null) return false;
+
+        var docProtection = settings.Elements<DocumentProtection>().FirstOrDefault();
+        if (docProtection != null) return true;
+
+        var writeProtection = settings.Elements<WriteProtection>().FirstOrDefault();
+        return writeProtection != null;
+    }
+
+    /// <summary>
+    /// Remove password protection (requires password if encrypted)
+    /// </summary>
+    public DocumentResult RemoveProtection(string inputPath, string outputPath, string? password = null)
+    {
+        if (IsFileEncrypted(inputPath))
+        {
+            if (string.IsNullOrEmpty(password))
+                return DocumentResult.Fail("File is encrypted. Password is required to decrypt.");
+
+            return RemoveEncryption(inputPath, outputPath, password);
+        }
+
+        return RemoveEditingRestrictions(inputPath, outputPath);
+    }
+
+    /// <summary>
+    /// Remove editing restrictions without needing the password
+    /// </summary>
+    public DocumentResult RemoveEditingRestrictions(string inputPath, string outputPath)
+    {
+        try
+        {
+            File.Copy(inputPath, outputPath, true);
+
+            // First try with OpenXML SDK
+            using (var doc = WordprocessingDocument.Open(outputPath, true))
+            {
+                var settings = doc.MainDocumentPart?.DocumentSettingsPart?.Settings;
+                if (settings != null)
+                {
+                    var docProtection = settings.Elements<DocumentProtection>().FirstOrDefault();
+                    docProtection?.Remove();
+
+                    var writeProtection = settings.Elements<WriteProtection>().FirstOrDefault();
+                    writeProtection?.Remove();
+
+                    settings.Save();
+                }
+                doc.MainDocumentPart?.Document.Save();
+            }
+
+            // Also try raw XML manipulation for thorough removal
+            RemoveProtectionViaXml(outputPath);
+
+            return DocumentResult.Ok("Editing restrictions removed.", outputPath);
+        }
+        catch (Exception ex)
+        {
+            return DocumentResult.Fail($"Failed to remove protection: {ex.Message}");
+        }
+    }
+
+    /// <summary>
+    /// Remove encryption from a document (requires the original password)
+    /// </summary>
+    public DocumentResult RemoveEncryption(string inputPath, string outputPath, string password)
+    {
+        try
+        {
+            // Open encrypted package with password
+            using var package = Package.Open(inputPath, FileMode.Open, FileAccess.Read);
+            var encryptedPackage = new System.IO.Packaging.EncryptedPackageEnvelope();
+            // Note: Full decryption of Office files requires COM interop or third-party library
+            // This is a limitation - OpenXML SDK cannot decrypt files directly
+            return DocumentResult.Fail(
+                "Full file decryption requires the original Office application or a specialized decryption library. " +
+                "OpenXML SDK can only remove editing restrictions, not file-level encryption. " +
+                "Consider using Microsoft.Office.Interop.Word or a library like Aspose for full decryption.");
+        }
+        catch
+        {
+            return DocumentResult.Fail(
+                "Cannot decrypt this file. Full encryption removal requires the original Office application. " +
+                "DocMaster can remove editing restrictions (which don't require the password).");
+        }
+    }
+
+    /// <summary>
+    /// Remove protection by directly manipulating the XML inside the ZIP package
+    /// </summary>
+    private void RemoveProtectionViaXml(string filePath)
+    {
+        try
+        {
+            using var package = Package.Open(filePath, FileMode.Open, FileAccess.ReadWrite);
+            var settingsUri = new Uri("/word/settings.xml", UriKind.Relative);
+
+            if (!package.PartExists(settingsUri)) return;
+
+            var settingsPart = package.GetPart(settingsUri);
+            var xmlDoc = new XmlDocument();
+            using (var stream = settingsPart.GetStream(FileMode.Open, FileAccess.Read))
+            {
+                xmlDoc.Load(stream);
+            }
+
+            var nsMgr = new XmlNamespaceManager(xmlDoc.NameTable);
+            nsMgr.AddNamespace("w", "http://schemas.openxmlformats.org/wordprocessingml/2006/main");
+
+            // Remove documentProtection
+            var protectionNodes = xmlDoc.SelectNodes("//w:documentProtection", nsMgr);
+            if (protectionNodes != null)
+            {
+                foreach (XmlNode node in protectionNodes)
+                    node.ParentNode?.RemoveChild(node);
+            }
+
+            // Remove writeProtection
+            var writeProtNodes = xmlDoc.SelectNodes("//w:writeProtection", nsMgr);
+            if (writeProtNodes != null)
+            {
+                foreach (XmlNode node in writeProtNodes)
+                    node.ParentNode?.RemoveChild(node);
+            }
+
+            using (var stream = settingsPart.GetStream(FileMode.Create, FileAccess.Write))
+            {
+                xmlDoc.Save(stream);
+            }
+        }
+        catch
+        {
+            // Silent fail - SDK method already attempted
+        }
+    }
+
+    /// <summary>
+    /// Check if a file is OLE compound (encrypted) by reading magic bytes
+    /// </summary>
+    public static bool IsFileEncrypted(string filePath)
+    {
+        try
+        {
+            using var fs = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.Read);
+            var header = new byte[8];
+            if (fs.Read(header, 0, 8) < 8) return false;
+
+            // OLE Compound File magic bytes: D0 CF 11 E0 A1 B1 1A E1
+            return header[0] == 0xD0 && header[1] == 0xCF &&
+                   header[2] == 0x11 && header[3] == 0xE0 &&
+                   header[4] == 0xA1 && header[5] == 0xB1 &&
+                   header[6] == 0x1A && header[7] == 0xE1;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+}
