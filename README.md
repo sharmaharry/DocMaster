@@ -1,6 +1,6 @@
 # DocMaster
 
-**A comprehensive .NET 10 library for handling Office and PDF documents — your open-source alternative to Spire.Office.**
+**A comprehensive .NET 10 library for handling Office and PDF documents —.**
 
 DocMaster provides a unified, clean API for reading, creating, manipulating, and removing passwords from Word, Excel, PowerPoint, CSV, and PDF files.
 
