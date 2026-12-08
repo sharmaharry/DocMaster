@@ -1,8 +1,10 @@
 # DocMaster
 
-**A comprehensive .NET 10 library for handling Office and PDF documents —.**
+**A comprehensive .NET 10 library for handling Office and PDF documents.**
 
-DocMaster provides a unified, clean API for reading, creating, manipulating, and removing passwords from Word, Excel, PowerPoint, CSV, and PDF files.
+DocMaster provides a unified, clean API for reading, creating, and manipulating Word, Excel, PowerPoint, CSV, and PDF files, and for removing editing restrictions and PDF passwords.
+
+Created by **Heera Sharma**.
 
 ---
 
@@ -43,7 +45,7 @@ string text = engine.ExtractText("report.docx");
 var meta = engine.GetMetadata("spreadsheet.xlsx");
 Console.WriteLine($"Author: {meta.Author}, Protected: {meta.IsPasswordProtected}");
 
-// Remove password/protection from any document
+// Remove editing restrictions
 var result = engine.RemoveProtection("locked.xlsx", "unlocked.xlsx");
 Console.WriteLine(result.Message);
 
@@ -117,6 +119,9 @@ engine.Excel.CreateFromData("scores.xlsx", data, "Results");
 List<List<string>> grid = engine.Excel.ReadSheet("file.xlsx", "Sheet1");
 string val = engine.Excel.GetCellValue("file.xlsx", "Sheet1", "B2");
 List<string> sheets = engine.Excel.GetSheetNames("file.xlsx");
+
+// Text cells only: formulas, numbers, dates and table headers are not changed
+engine.Excel.FindAndReplace("in.xlsx", "out.xlsx", "old text", "new text");
 ```
 
 #### PowerPoint (PPTX)
@@ -130,6 +135,9 @@ engine.PowerPoint.CreateWithSlides("deck.pptx", slides);
 
 int count = engine.PowerPoint.GetSlideCount("deck.pptx");
 string slideText = engine.PowerPoint.GetSlideText("deck.pptx", 1);
+
+// Slides and speaker notes
+engine.PowerPoint.FindAndReplace("in.pptx", "out.pptx", "old text", "new text");
 ```
 
 #### PDF
@@ -154,9 +162,9 @@ engine.Pdf.MergeDocuments(new[] { "p1.pdf", "p2.pdf" }, "merged.pdf");
 engine.Pdf.ExtractPages("big.pdf", "section.pdf", startPage: 2, endPage: 5);
 
 // Password protection
-engine.Pdf.SetPassword("doc.pdf", "protected.pdf", "userPass", "ownerPass");
-bool isProtected = engine.Pdf.IsProtected("doc.pdf");
-engine.Pdf.RemoveProtection("protected.pdf", "unlocked.pdf", "userPass");
+engine.Pdf.SetPassword("doc.pdf", "protected.pdf", "ownerPass", "userPass");
+bool isProtected = engine.Pdf.IsProtected("protected.pdf");
+engine.Pdf.RemoveProtection("protected.pdf", "unlocked.pdf", "ownerPass");
 ```
 
 #### CSV/TSV
@@ -174,7 +182,12 @@ var filtered = engine.Csv.FilterRecords("file.csv", "Age", v => int.Parse(v) > 2
 
 string delimiter = engine.Csv.DetectDelimiter("unknown.csv");
 engine.Csv.ConvertDelimiter("file.csv", "file.tsv", ",", "\t");
+
+// Every field, including the header. The file must be UTF-8 or UTF-16
+engine.Csv.FindAndReplace("in.csv", "out.csv", "old text", "new text");
 ```
+
+Find and replace is case-sensitive, works the same way for Word, and never changes the input file: the output path must be different.
 
 ---
 
@@ -192,11 +205,13 @@ These are restrictions that prevent editing but don't encrypt the file:
 engine.RemoveEditingRestrictions("restricted.docx", "unrestricted.docx");
 ```
 
-### 2. File Encryption (Password Required)
-When a file is fully encrypted (opens with a password dialog), the original password is needed:
+### 2. File Encryption
+Encrypted Office files (those that ask for a password on opening) are detected, but DocMaster cannot decrypt them, even with the password.
+
+Encrypted PDFs can be unlocked with the owner password:
 
 ```csharp
-engine.RemoveProtection("encrypted.xlsx", "decrypted.xlsx", "the_password");
+engine.RemoveProtection("protected.pdf", "unlocked.pdf", "owner_password");
 ```
 
 ### Detection and Scanning
@@ -230,7 +245,8 @@ DocMaster/
 │   │   ├── DocMasterEngine.cs        # Unified API facade
 │   │   ├── Common/
 │   │   │   ├── DocumentTypes.cs      # Enums, types, metadata
-│   │   │   └── Interfaces.cs         # IDocumentHandler, IPasswordRemover
+│   │   │   ├── Interfaces.cs         # IDocumentHandler, IPasswordRemover
+│   │   │   └── TextReplacer.cs       # Shared find and replace
 │   │   ├── Word/
 │   │   │   └── WordHandler.cs        # DOCX/DOCM operations
 │   │   ├── Excel/
@@ -240,7 +256,8 @@ DocMaster/
 │   │   ├── Csv/
 │   │   │   └── CsvHandler.cs         # CSV/TSV operations
 │   │   ├── Pdf/
-│   │   │   └── PdfHandler.cs         # PDF operations
+│   │   │   ├── PdfHandler.cs         # PDF operations
+│   │   │   └── SystemFontResolver.cs # Finds installed fonts
 │   │   └── Security/
 │   │       └── PasswordRemover.cs    # Unified protection removal
 │   └── DocMaster.Demo/               # Demo console app
@@ -291,12 +308,18 @@ dotnet pack src/DocMaster -c Release
 | PPTX | Yes | Yes |
 | CSV | Yes | Yes |
 | PDF | Yes | Yes |
-| Password Removal | Yes | Yes |
+| Password Removal | Editing restrictions and PDF only | Yes |
 | .NET 10 | Yes | Yes |
 | File size | Lightweight | Heavy |
 
 ---
 
+## Author
+
+**Heera Sharma** ([@sharmaharry](https://github.com/sharmaharry))
+
+---
+
 ## License
 
-MIT — Use freely in commercial and personal projects.
+MIT — Use freely in commercial and personal projects. Copyright (c) 2024 Heera Sharma.
