@@ -7,7 +7,7 @@
     <RootNamespace>DocMaster</RootNamespace>
     <AssemblyName>DocMaster</AssemblyName>
     <Version>1.0.0</Version>
-    <Authors>sharmaharry</Authors>
+    <Authors>Heera Sharma</Authors>
     <Company>DocMaster</Company>
     <Description>A comprehensive .NET library for handling DOCX, DOCM, XLSX, PPTX, PDF, CSV documents with password removal capabilities. Open-source alternative to Spire.Office.</Description>
     <PackageTags>office;docx;xlsx;pptx;pdf;csv;password;openxml;document;spire;word;excel;powerpoint</PackageTags>

@@ -159,4 +159,87 @@ public class CsvHandlerTests : IDisposable
         Assert.True(result.Success);
         Assert.True(File.Exists(xlsxPath));
     }
+
+    [Fact]
+    public void FindAndReplace_ReplacesFieldsIncludingHeader()
+    {
+        var input = Path.Combine(_testDir, "in.csv");
+        var output = Path.Combine(_testDir, "out.csv");
+        File.WriteAllText(input, "city,city code\ncity hall,CITY\n");
+
+        var result = _handler.FindAndReplace(input, output, "city", "town, new");
+
+        Assert.True(result.Success, result.Message);
+        Assert.Equal("Replaced 3 occurrence(s) of 'city'.", result.Message);
+        var grid = _handler.ReadAsGrid(output, ",");
+        Assert.Equal(new[] { "town, new", "town, new code" }, grid[0]);
+        Assert.Equal(new[] { "town, new hall", "CITY" }, grid[1]);
+    }
+
+    [Fact]
+    public void FindAndReplace_Tsv_KeepsTabDelimiter()
+    {
+        var input = Path.Combine(_testDir, "in.tsv");
+        var output = Path.Combine(_testDir, "out.tsv");
+        File.WriteAllText(input, "a,b,c\td\n");
+
+        _handler.FindAndReplace(input, output, "d", "e");
+
+        Assert.Equal("a,b,c\te", File.ReadAllText(output).TrimEnd());
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void FindAndReplace_KeepsByteOrderMarkChoice(bool withBom)
+    {
+        var input = Path.Combine(_testDir, "bom.csv");
+        var output = Path.Combine(_testDir, "bom-out.csv");
+        File.WriteAllText(input, "name,café\n", new System.Text.UTF8Encoding(withBom));
+
+        _handler.FindAndReplace(input, output, "name", "nom");
+
+        Assert.Equal(withBom, File.ReadAllBytes(output)[0] == 0xEF);
+        Assert.Contains("café", File.ReadAllText(output));
+    }
+
+    [Fact]
+    public void FindAndReplace_OutputSameAsInput_Fails()
+    {
+        var input = Path.Combine(_testDir, "same.csv");
+        File.WriteAllText(input, "a,b\n");
+
+        var result = _handler.FindAndReplace(input, input, "a", "z");
+
+        Assert.False(result.Success);
+        Assert.Equal("a,b\n", File.ReadAllText(input));
+    }
+
+    [Fact]
+    public void FindAndReplace_NonUtf8Input_FailsWithoutWritingOutput()
+    {
+        var input = Path.Combine(_testDir, "ansi.csv");
+        var output = Path.Combine(_testDir, "ansi-out.csv");
+        // "Jose,Z\u00fcrich" as saved in the Windows-1252 code page
+        File.WriteAllBytes(input, System.Text.Encoding.Latin1.GetBytes("Jose,Z\u00fcrich\r\n"));
+
+        var result = _handler.FindAndReplace(input, output, "Jose", "Joe");
+
+        Assert.False(result.Success);
+        Assert.Contains("UTF-8", result.Message);
+        Assert.False(File.Exists(output));
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData(null)]
+    public void FindAndReplace_MissingOutputPath_ReturnsFailure(string? output)
+    {
+        var input = Path.Combine(_testDir, "in.csv");
+        File.WriteAllText(input, "a\n");
+
+        var result = _handler.FindAndReplace(input, output!, "a", "b");
+
+        Assert.False(result.Success);
+    }
 }

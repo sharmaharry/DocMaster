@@ -257,6 +257,10 @@ public class WordHandler : IDocumentHandler, IPasswordRemover, IDocumentCreator
     /// </summary>
     public DocumentResult FindAndReplace(string inputPath, string outputPath, string find, string replace)
     {
+        var invalid = TextReplacer.Validate(inputPath, outputPath, find);
+        if (invalid != null) return invalid;
+        if (IsFileEncrypted(inputPath)) return DocumentResult.Fail("File is encrypted.");
+
         try
         {
             File.Copy(inputPath, outputPath, true);
@@ -264,14 +268,22 @@ public class WordHandler : IDocumentHandler, IPasswordRemover, IDocumentCreator
             var body = doc.MainDocumentPart?.Document?.Body;
             if (body == null) return DocumentResult.Fail("Document body not found.");
 
-            foreach (var text in body.Descendants<Text>())
+            var count = 0;
+            foreach (var paragraph in body.Descendants<Paragraph>())
             {
-                if (text.Text.Contains(find))
-                    text.Text = text.Text.Replace(find, replace);
+                // A text box nests paragraphs, so take only this paragraph's own content
+                var content = paragraph.Descendants()
+                    .Where(e => e.Ancestors<Paragraph>().First() == paragraph);
+                var replaced = TextReplacer.ReplaceInParagraph(
+                    content, e => e is Text, e => e is TabChar or Break or CarriageReturn, find, replace);
+
+                // Fallback content duplicates a text box for older readers, so it is not counted
+                if (!paragraph.Ancestors<AlternateContentFallback>().Any())
+                    count += replaced;
             }
 
             doc.MainDocumentPart!.Document!.Save();
-            return DocumentResult.Ok($"Replaced '{find}' with '{replace}'.", outputPath);
+            return TextReplacer.Success(count, find, outputPath);
         }
         catch (Exception ex)
         {

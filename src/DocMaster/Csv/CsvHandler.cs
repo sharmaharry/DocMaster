@@ -253,6 +253,54 @@ public class CsvHandler : IDocumentHandler, IDocumentCreator
     }
 
     /// <summary>
+    /// Replace text in every field, keeping the delimiter and text encoding
+    /// </summary>
+    public DocumentResult FindAndReplace(string inputPath, string outputPath, string find, string replace)
+    {
+        var invalid = TextReplacer.Validate(inputPath, outputPath, find);
+        if (invalid != null) return invalid;
+
+        try
+        {
+            var delimiter = Path.GetExtension(inputPath).Equals(".tsv", StringComparison.OrdinalIgnoreCase)
+                ? "\t"
+                : DetectDelimiter(inputPath);
+
+            Encoding encoding;
+            // Decode strictly: other encodings would silently turn accented characters into U+FFFD
+            var strictUtf8 = new UTF8Encoding(false, throwOnInvalidBytes: true);
+            using (var reader = new StreamReader(inputPath, strictUtf8, true))
+            {
+                reader.ReadToEnd();
+                encoding = reader.CurrentEncoding;
+            }
+
+            var count = 0;
+            var output = new StringBuilder();
+            foreach (var row in ReadAsGrid(inputPath, delimiter))
+            {
+                var fields = row.Select(field =>
+                {
+                    count += (field.Length - field.Replace(find, string.Empty).Length) / find.Length;
+                    return EscapeField(field.Replace(find, replace), delimiter);
+                }).ToList();
+                output.AppendLine(string.Join(delimiter, fields));
+            }
+
+            File.WriteAllText(outputPath, output.ToString(), encoding);
+            return TextReplacer.Success(count, find, outputPath);
+        }
+        catch (DecoderFallbackException)
+        {
+            return DocumentResult.Fail("The file is not UTF-8 or UTF-16 text. Save it as UTF-8 and try again.");
+        }
+        catch (Exception ex)
+        {
+            return DocumentResult.Fail($"Find and replace failed: {ex.Message}");
+        }
+    }
+
+    /// <summary>
     /// Filter records based on a column value predicate
     /// </summary>
     public List<Dictionary<string, string>> FilterRecords(string filePath, string column, Func<string, bool> predicate)

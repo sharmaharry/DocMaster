@@ -199,6 +199,46 @@ public class PowerPointHandler : IDocumentHandler, IPasswordRemover, IDocumentCr
     }
 
     /// <summary>
+    /// Replace text on slides and in speaker notes
+    /// </summary>
+    public DocumentResult FindAndReplace(string inputPath, string outputPath, string find, string replace)
+    {
+        var invalid = TextReplacer.Validate(inputPath, outputPath, find);
+        if (invalid != null) return invalid;
+        if (Word.WordHandler.IsFileEncrypted(inputPath)) return DocumentResult.Fail("File is encrypted.");
+
+        try
+        {
+            File.Copy(inputPath, outputPath, true);
+            using var doc = PresentationDocument.Open(outputPath, true);
+            var presentationPart = doc.PresentationPart;
+            if (presentationPart == null) return DocumentResult.Fail("Presentation not found.");
+
+            var count = 0;
+            foreach (var slidePart in presentationPart.SlideParts)
+            {
+                var roots = new OpenXmlPartRootElement?[] { slidePart.Slide, slidePart.NotesSlidePart?.NotesSlide };
+                foreach (var root in roots.OfType<OpenXmlPartRootElement>())
+                {
+                    foreach (var paragraph in root.Descendants<Drawing.Paragraph>())
+                    {
+                        count += TextReplacer.ReplaceInParagraph(
+                            paragraph.Descendants(), e => e is Drawing.Text, e => e is Drawing.Break, find, replace);
+                    }
+
+                    root.Save();
+                }
+            }
+
+            return TextReplacer.Success(count, find, outputPath);
+        }
+        catch (Exception ex)
+        {
+            return DocumentResult.Fail($"Find and replace failed: {ex.Message}");
+        }
+    }
+
+    /// <summary>
     /// Check if the presentation has protection
     /// </summary>
     public bool IsProtected(string filePath)
