@@ -15,9 +15,11 @@ namespace DocMaster.PowerPoint;
 /// </summary>
 public class PowerPointHandler : IDocumentHandler, IPasswordRemover, IDocumentCreator
 {
+    /// <inheritdoc />
     public IReadOnlyList<DocumentType> SupportedTypes =>
         new[] { DocumentType.Pptx }.ToList().AsReadOnly();
 
+    /// <inheritdoc />
     public bool CanHandle(string filePath)
     {
         return Path.GetExtension(filePath).ToLowerInvariant() == ".pptx";
@@ -81,7 +83,7 @@ public class PowerPointHandler : IDocumentHandler, IPasswordRemover, IDocumentCr
             sb.AppendLine($"--- Slide {slideNum} ---");
 
             // Extract slide text
-            foreach (var text in slidePart.Slide.Descendants<Drawing.Text>())
+            foreach (var text in slidePart.Slide!.Descendants<Drawing.Text>())
             {
                 if (!string.IsNullOrWhiteSpace(text.Text))
                     sb.AppendLine(text.Text);
@@ -92,7 +94,7 @@ public class PowerPointHandler : IDocumentHandler, IPasswordRemover, IDocumentCr
             if (notesPart != null)
             {
                 sb.AppendLine("[Notes]");
-                foreach (var text in notesPart.NotesSlide.Descendants<Drawing.Text>())
+                foreach (var text in notesPart.NotesSlide!.Descendants<Drawing.Text>())
                 {
                     if (!string.IsNullOrWhiteSpace(text.Text))
                         sb.AppendLine(text.Text);
@@ -127,7 +129,7 @@ public class PowerPointHandler : IDocumentHandler, IPasswordRemover, IDocumentCr
 
         var slidePart = (SlidePart)doc.PresentationPart!.GetPartById(slideIds[slideNumber - 1].RelationshipId!);
         var sb = new StringBuilder();
-        foreach (var text in slidePart.Slide.Descendants<Drawing.Text>())
+        foreach (var text in slidePart.Slide!.Descendants<Drawing.Text>())
         {
             if (!string.IsNullOrWhiteSpace(text.Text))
                 sb.AppendLine(text.Text);

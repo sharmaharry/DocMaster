@@ -14,17 +14,29 @@ namespace DocMaster.Word;
 /// </summary>
 public class WordDocumentOptions
 {
+    /// <summary>Document title.</summary>
     public string? Title { get; set; }
+    /// <summary>Document author.</summary>
     public string? Author { get; set; }
+    /// <summary>Document subject.</summary>
     public string? Subject { get; set; }
+    /// <summary>Document description.</summary>
     public string? Description { get; set; }
+    /// <summary>Font family used for the text.</summary>
     public string FontName { get; set; } = "Calibri";
+    /// <summary>Font size in points.</summary>
     public int FontSize { get; set; } = 11;
+    /// <summary>Page width in inches.</summary>
     public double PageWidthInches { get; set; } = 8.5;
+    /// <summary>Page height in inches.</summary>
     public double PageHeightInches { get; set; } = 11;
+    /// <summary>Top margin in inches.</summary>
     public double MarginTopInches { get; set; } = 1;
+    /// <summary>Bottom margin in inches.</summary>
     public double MarginBottomInches { get; set; } = 1;
+    /// <summary>Left margin in inches.</summary>
     public double MarginLeftInches { get; set; } = 1;
+    /// <summary>Right margin in inches.</summary>
     public double MarginRightInches { get; set; } = 1;
 }
 
@@ -33,9 +45,11 @@ public class WordDocumentOptions
 /// </summary>
 public class WordHandler : IDocumentHandler, IPasswordRemover, IDocumentCreator
 {
+    /// <inheritdoc />
     public IReadOnlyList<DocumentType> SupportedTypes =>
         new[] { DocumentType.Docx, DocumentType.Docm }.ToList().AsReadOnly();
 
+    /// <inheritdoc />
     public bool CanHandle(string filePath)
     {
         var ext = Path.GetExtension(filePath).ToLowerInvariant();
@@ -97,7 +111,7 @@ public class WordHandler : IDocumentHandler, IPasswordRemover, IDocumentCreator
         // Extract headers
         foreach (var headerPart in doc.MainDocumentPart?.HeaderParts ?? Enumerable.Empty<HeaderPart>())
         {
-            sb.AppendLine(headerPart.Header.InnerText);
+            sb.AppendLine(headerPart.Header!.InnerText);
         }
 
         // Extract body text
@@ -120,7 +134,7 @@ public class WordHandler : IDocumentHandler, IPasswordRemover, IDocumentCreator
         // Extract footers
         foreach (var footerPart in doc.MainDocumentPart?.FooterParts ?? Enumerable.Empty<FooterPart>())
         {
-            sb.AppendLine(footerPart.Footer.InnerText);
+            sb.AppendLine(footerPart.Footer!.InnerText);
         }
 
         return sb.ToString().Trim();
@@ -256,7 +270,7 @@ public class WordHandler : IDocumentHandler, IPasswordRemover, IDocumentCreator
                     text.Text = text.Text.Replace(find, replace);
             }
 
-            doc.MainDocumentPart!.Document.Save();
+            doc.MainDocumentPart!.Document!.Save();
             return DocumentResult.Ok($"Replaced '{find}' with '{replace}'.", outputPath);
         }
         catch (Exception ex)
@@ -277,7 +291,7 @@ public class WordHandler : IDocumentHandler, IPasswordRemover, IDocumentCreator
 
             File.Copy(paths[0], outputPath, true);
             using var mainDoc = WordprocessingDocument.Open(outputPath, true);
-            var mainBody = mainDoc.MainDocumentPart!.Document.Body!;
+            var mainBody = mainDoc.MainDocumentPart!.Document!.Body!;
 
             // Remove section properties from main body for merging
             var mainSection = mainBody.Elements<SectionProperties>().FirstOrDefault();
@@ -381,7 +395,7 @@ public class WordHandler : IDocumentHandler, IPasswordRemover, IDocumentCreator
 
                     settings.Save();
                 }
-                doc.MainDocumentPart?.Document.Save();
+                doc.MainDocumentPart?.Document!.Save();
             }
 
             // Also try raw XML manipulation for thorough removal

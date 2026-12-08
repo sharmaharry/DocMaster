@@ -5,14 +5,23 @@ namespace DocMaster.Common;
 /// </summary>
 public enum DocumentType
 {
+    /// <summary>The file type is not recognized.</summary>
     Unknown,
+    /// <summary>Word document (.docx).</summary>
     Docx,
+    /// <summary>Macro-enabled Word document (.docm).</summary>
     Docm,
+    /// <summary>Excel workbook (.xlsx).</summary>
     Xlsx,
+    /// <summary>Macro-enabled Excel workbook (.xlsm).</summary>
     Xlsm,
+    /// <summary>PowerPoint presentation (.pptx).</summary>
     Pptx,
+    /// <summary>PDF document (.pdf).</summary>
     Pdf,
+    /// <summary>Comma-separated values file (.csv).</summary>
     Csv,
+    /// <summary>Tab-separated values file (.tsv).</summary>
     Tsv
 }
 
@@ -21,10 +30,15 @@ public enum DocumentType
 /// </summary>
 public enum ProtectionType
 {
+    /// <summary>No protection.</summary>
     None,
+    /// <summary>Editing is restricted.</summary>
     EditingRestriction,
+    /// <summary>The file is encrypted with a password.</summary>
     PasswordEncryption,
+    /// <summary>The document structure is protected.</summary>
     StructureProtection,
+    /// <summary>A worksheet is protected.</summary>
     SheetProtection
 }
 
@@ -33,13 +47,18 @@ public enum ProtectionType
 /// </summary>
 public class DocumentResult
 {
+    /// <summary>Whether the operation succeeded.</summary>
     public bool Success { get; set; }
+    /// <summary>Description of the outcome.</summary>
     public string Message { get; set; } = string.Empty;
+    /// <summary>Path of the output file, if one was produced.</summary>
     public string? OutputPath { get; set; }
 
+    /// <summary>Creates a successful result.</summary>
     public static DocumentResult Ok(string message, string? outputPath = null) =>
         new() { Success = true, Message = message, OutputPath = outputPath };
 
+    /// <summary>Creates a failed result.</summary>
     public static DocumentResult Fail(string message) =>
         new() { Success = false, Message = message };
 }
@@ -49,16 +68,27 @@ public class DocumentResult
 /// </summary>
 public class DocumentMetadata
 {
+    /// <summary>File name without the directory.</summary>
     public string FileName { get; set; } = string.Empty;
+    /// <summary>Type of the document.</summary>
     public DocumentType DocumentType { get; set; }
+    /// <summary>File size in bytes.</summary>
     public long FileSizeBytes { get; set; }
+    /// <summary>Document title, if set.</summary>
     public string? Title { get; set; }
+    /// <summary>Document author, if set.</summary>
     public string? Author { get; set; }
+    /// <summary>Document subject, if set.</summary>
     public string? Subject { get; set; }
+    /// <summary>Document description, if set.</summary>
     public string? Description { get; set; }
+    /// <summary>When the document was created, if known.</summary>
     public DateTime? CreatedDate { get; set; }
+    /// <summary>When the document was last modified, if known.</summary>
     public DateTime? ModifiedDate { get; set; }
+    /// <summary>Whether the document is protected.</summary>
     public bool IsPasswordProtected { get; set; }
+    /// <summary>Additional format-specific properties.</summary>
     public Dictionary<string, string> CustomProperties { get; set; } = new();
 }
 

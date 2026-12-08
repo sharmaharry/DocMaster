@@ -11,15 +11,24 @@ namespace DocMaster.Security;
 /// </summary>
 public class ProtectionInfo
 {
+    /// <summary>Path of the inspected file.</summary>
     public string FilePath { get; set; } = string.Empty;
+    /// <summary>Type of the document.</summary>
     public DocumentType DocumentType { get; set; }
+    /// <summary>Whether any protection was detected.</summary>
     public bool IsProtected { get; set; }
+    /// <summary>Whether the file is encrypted.</summary>
     public bool IsEncrypted { get; set; }
+    /// <summary>Whether editing is restricted.</summary>
     public bool HasEditingRestrictions { get; set; }
+    /// <summary>Whether the document structure is protected. Not currently set by <see cref="PasswordRemover"/>.</summary>
     public bool HasStructureProtection { get; set; }
+    /// <summary>Whether the protection can be removed without a password.</summary>
     public bool CanRemoveWithoutPassword { get; set; }
+    /// <summary>Human-readable descriptions of the detected protection.</summary>
     public List<string> ProtectionDetails { get; set; } = new();
 
+    /// <summary>Returns a one-line summary of the protection status.</summary>
     public override string ToString()
     {
         if (!IsProtected) return $"[UNPROTECTED] {Path.GetFileName(FilePath)} ({DocumentType})";

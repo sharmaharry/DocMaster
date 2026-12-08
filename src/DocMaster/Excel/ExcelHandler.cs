@@ -13,9 +13,11 @@ namespace DocMaster.Excel;
 /// </summary>
 public class ExcelHandler : IDocumentHandler, IPasswordRemover, IDocumentCreator
 {
+    /// <inheritdoc />
     public IReadOnlyList<DocumentType> SupportedTypes =>
         new[] { DocumentType.Xlsx, DocumentType.Xlsm }.ToList().AsReadOnly();
 
+    /// <inheritdoc />
     public bool CanHandle(string filePath)
     {
         var ext = Path.GetExtension(filePath).ToLowerInvariant();
@@ -77,7 +79,7 @@ public class ExcelHandler : IDocumentHandler, IPasswordRemover, IDocumentCreator
 
         foreach (var sheetPart in workbookPart.WorksheetParts)
         {
-            var sheet = sheetPart.Worksheet;
+            var sheet = sheetPart.Worksheet!;
             var sheetData = sheet.GetFirstChild<SheetData>();
             if (sheetData == null) continue;
 
@@ -118,7 +120,7 @@ public class ExcelHandler : IDocumentHandler, IPasswordRemover, IDocumentCreator
         var workbookPart = doc.WorkbookPart!;
         var sharedStrings = workbookPart.SharedStringTablePart?.SharedStringTable;
 
-        var sheet = workbookPart.Workbook.Sheets!
+        var sheet = workbookPart.Workbook!.Sheets!
             .Elements<Sheet>()
             .FirstOrDefault(s => s.Name?.Value == sheetName);
 
@@ -126,7 +128,7 @@ public class ExcelHandler : IDocumentHandler, IPasswordRemover, IDocumentCreator
             throw new ArgumentException($"Sheet '{sheetName}' not found.");
 
         var worksheetPart = (WorksheetPart)workbookPart.GetPartById(sheet.Id.Value);
-        var sheetData = worksheetPart.Worksheet.GetFirstChild<SheetData>();
+        var sheetData = worksheetPart.Worksheet!.GetFirstChild<SheetData>();
 
         var result = new List<List<string>>();
         if (sheetData == null) return result;
@@ -164,14 +166,14 @@ public class ExcelHandler : IDocumentHandler, IPasswordRemover, IDocumentCreator
         var workbookPart = doc.WorkbookPart!;
         var sharedStrings = workbookPart.SharedStringTablePart?.SharedStringTable;
 
-        var sheet = workbookPart.Workbook.Sheets!
+        var sheet = workbookPart.Workbook!.Sheets!
             .Elements<Sheet>()
             .FirstOrDefault(s => s.Name?.Value == sheetName);
 
         if (sheet?.Id?.Value == null) return string.Empty;
 
         var worksheetPart = (WorksheetPart)workbookPart.GetPartById(sheet.Id.Value);
-        var sheetData = worksheetPart.Worksheet.GetFirstChild<SheetData>();
+        var sheetData = worksheetPart.Worksheet!.GetFirstChild<SheetData>();
 
         var cell = sheetData?.Descendants<Cell>()
             .FirstOrDefault(c => c.CellReference?.Value == cellReference);
@@ -287,7 +289,7 @@ public class ExcelHandler : IDocumentHandler, IPasswordRemover, IDocumentCreator
             // Check sheet protection
             foreach (var wsPart in doc.WorkbookPart!.WorksheetParts)
             {
-                var sheetProtection = wsPart.Worksheet.GetFirstChild<SheetProtection>();
+                var sheetProtection = wsPart.Worksheet!.GetFirstChild<SheetProtection>();
                 if (sheetProtection != null) return true;
             }
 
@@ -326,7 +328,7 @@ public class ExcelHandler : IDocumentHandler, IPasswordRemover, IDocumentCreator
             {
                 RemoveWorkbookProtection(doc);
                 RemoveAllSheetProtections(doc);
-                doc.WorkbookPart?.Workbook.Save();
+                doc.WorkbookPart?.Workbook!.Save();
             }
 
             RemoveProtectionViaXml(outputPath);
@@ -349,7 +351,7 @@ public class ExcelHandler : IDocumentHandler, IPasswordRemover, IDocumentCreator
             File.Copy(inputPath, outputPath, true);
             using var doc = SpreadsheetDocument.Open(outputPath, true);
 
-            var sheet = doc.WorkbookPart?.Workbook.Sheets?
+            var sheet = doc.WorkbookPart?.Workbook!.Sheets?
                 .Elements<Sheet>()
                 .FirstOrDefault(s => s.Name?.Value == sheetName);
 
@@ -357,7 +359,7 @@ public class ExcelHandler : IDocumentHandler, IPasswordRemover, IDocumentCreator
                 return DocumentResult.Fail($"Sheet '{sheetName}' not found.");
 
             var wsPart = (WorksheetPart)doc.WorkbookPart!.GetPartById(sheet.Id.Value);
-            var protection = wsPart.Worksheet.GetFirstChild<SheetProtection>();
+            var protection = wsPart.Worksheet!.GetFirstChild<SheetProtection>();
             protection?.Remove();
             wsPart.Worksheet.Save();
 
@@ -383,7 +385,7 @@ public class ExcelHandler : IDocumentHandler, IPasswordRemover, IDocumentCreator
         if (doc.WorkbookPart == null) return;
         foreach (var wsPart in doc.WorkbookPart.WorksheetParts)
         {
-            var protection = wsPart.Worksheet.GetFirstChild<SheetProtection>();
+            var protection = wsPart.Worksheet!.GetFirstChild<SheetProtection>();
             protection?.Remove();
             wsPart.Worksheet.Save();
         }

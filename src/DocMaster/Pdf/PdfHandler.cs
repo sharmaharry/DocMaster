@@ -17,21 +17,34 @@ public class PdfHandler : IDocumentHandler, IDocumentCreator
     /// </summary>
     public class PdfDocumentOptions
     {
+        /// <summary>Document title.</summary>
         public string Title { get; set; } = string.Empty;
+        /// <summary>Document author.</summary>
         public string Author { get; set; } = string.Empty;
+        /// <summary>Document subject.</summary>
         public string Subject { get; set; } = string.Empty;
+        /// <summary>Font family used for the text.</summary>
         public string FontName { get; set; } = "Helvetica";
+        /// <summary>Font size in points.</summary>
         public double FontSize { get; set; } = 12;
+        /// <summary>Left margin in points.</summary>
         public double MarginLeft { get; set; } = 40;
+        /// <summary>Top margin in points.</summary>
         public double MarginTop { get; set; } = 40;
+        /// <summary>Right margin in points.</summary>
         public double MarginRight { get; set; } = 40;
+        /// <summary>Bottom margin in points.</summary>
         public double MarginBottom { get; set; } = 40;
+        /// <summary>Page width in points. Defaults to A4.</summary>
         public double PageWidth { get; set; } = 595;  // A4 in points
+        /// <summary>Page height in points. Defaults to A4.</summary>
         public double PageHeight { get; set; } = 842;
     }
 
+    /// <inheritdoc />
     public IReadOnlyList<DocumentType> SupportedTypes => new[] { DocumentType.Pdf };
 
+    /// <inheritdoc />
     public bool CanHandle(string filePath)
     {
         var ext = Path.GetExtension(filePath);

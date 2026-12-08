@@ -12,9 +12,11 @@ namespace DocMaster.Csv;
 /// </summary>
 public class CsvHandler : IDocumentHandler, IDocumentCreator
 {
+    /// <inheritdoc />
     public IReadOnlyList<DocumentType> SupportedTypes =>
         new[] { DocumentType.Csv, DocumentType.Tsv }.ToList().AsReadOnly();
 
+    /// <inheritdoc />
     public bool CanHandle(string filePath)
     {
         var ext = Path.GetExtension(filePath).ToLowerInvariant();
