@@ -299,4 +299,66 @@ public class PowerPointHandlerTests : IDisposable
         Assert.False(result.Success);
         Assert.False(File.Exists(output));
     }
+
+    [Fact]
+    public void ExtractSlides_DropsThumbnailAndDocumentPartList()
+    {
+        var input = CreateFourSlides("props.pptx");
+        using (var doc = DocumentFormat.OpenXml.Packaging.PresentationDocument.Open(input, true))
+        {
+            doc.AddNewPart<DocumentFormat.OpenXml.Packaging.ThumbnailPart>("image/jpeg", "rIdThumb")
+                .FeedData(new MemoryStream(new byte[] { 1, 2, 3 }));
+            doc.AddExtendedFilePropertiesPart().Properties = new DocumentFormat.OpenXml.ExtendedProperties.Properties(
+                new DocumentFormat.OpenXml.ExtendedProperties.Application("SecretTitle"));
+        }
+        var output = Path.Combine(_testDir, "props-out.pptx");
+
+        _handler.ExtractSlides(input, output, 2, 3);
+
+        using var saved = DocumentFormat.OpenXml.Packaging.PresentationDocument.Open(output, false);
+        Assert.Null(saved.ThumbnailPart);
+        Assert.Null(saved.ExtendedFilePropertiesPart);
+    }
+
+    [Fact]
+    public void ExtractSlides_RemovesSlideReferencedByViewSettings()
+    {
+        var input = CreateFourSlides("view.pptx", (presentationPart, slides) =>
+        {
+            var view = presentationPart.AddNewPart<DocumentFormat.OpenXml.Packaging.ViewPropertiesPart>();
+            view.AddPart(slides[3]);
+            view.ViewProperties = new DocumentFormat.OpenXml.Presentation.ViewProperties(
+                new DocumentFormat.OpenXml.Presentation.OutlineViewProperties(
+                    new DocumentFormat.OpenXml.Presentation.OutlineViewSlideList(
+                        new DocumentFormat.OpenXml.Presentation.OutlineViewSlideListEntry
+                        {
+                            Id = view.GetIdOfPart(slides[3])
+                        })));
+        });
+        var output = Path.Combine(_testDir, "view-out.pptx");
+
+        var result = _handler.ExtractSlides(input, output, 1, 2);
+
+        Assert.True(result.Success, result.Message);
+        Assert.Equal(2, SlideFileCount(output));
+    }
+
+    [Fact]
+    public void ExtractSlides_ZoomPreviewOfRemovedSlide_Fails()
+    {
+        var input = CreateFourSlides("zoom.pptx", (_, slides) =>
+        {
+            var zoom = new DocumentFormat.OpenXml.OpenXmlUnknownElement(
+                "pslz", "sldZmObj", "http://schemas.microsoft.com/office/powerpoint/2016/slidezoom");
+            zoom.SetAttribute(new DocumentFormat.OpenXml.OpenXmlAttribute("sldId", "", "258"));
+            slides[0].Slide!.CommonSlideData!.ShapeTree!.Append(zoom);
+        });
+        var output = Path.Combine(_testDir, "zoom-out.pptx");
+
+        var result = _handler.ExtractSlides(input, output, 1, 2);
+
+        Assert.False(result.Success);
+        Assert.Contains("zoom", result.Message);
+        Assert.False(File.Exists(output));
+    }
 }

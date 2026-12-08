@@ -267,7 +267,7 @@ public class CsvHandler : IDocumentHandler, IDocumentCreator
 
             var count = 0;
             var output = new StringBuilder();
-            foreach (var row in ReadAsGrid(inputPath, delimiter))
+            foreach (var row in ReadRowsStrict(inputPath, delimiter))
             {
                 var fields = row.Select(field =>
                 {
@@ -303,7 +303,7 @@ public class CsvHandler : IDocumentHandler, IDocumentCreator
         {
             var delimiter = DelimiterFor(inputPath);
             var encoding = ReadEncoding(inputPath);
-            var grid = ReadAsGrid(inputPath, delimiter);
+            var grid = ReadRowsStrict(inputPath, delimiter);
             var dataRows = Math.Max(0, grid.Count - 1);
             if (startRow < 1 || endRow < startRow || endRow > dataRows)
                 return DocumentResult.Fail(
@@ -330,8 +330,34 @@ public class CsvHandler : IDocumentHandler, IDocumentCreator
         }
     }
 
-    private string DelimiterFor(string path) =>
-        Path.GetExtension(path).Equals(".tsv", StringComparison.OrdinalIgnoreCase) ? "\t" : DetectDelimiter(path);
+    private static string DelimiterFor(string path)
+    {
+        if (Path.GetExtension(path).Equals(".tsv", StringComparison.OrdinalIgnoreCase)) return "\t";
+
+        // Delimiters inside a quoted field are text, so leave quoted parts out of the count
+        var firstLine = File.ReadLines(path).FirstOrDefault() ?? "";
+        var unquoted = string.Concat(firstLine.Split('"').Where((_, i) => i % 2 == 0));
+        return new[] { ",", "\t", ";", "|" }.OrderByDescending(d => unquoted.Split(d).Length).First();
+    }
+
+    // For operations that write a new file: malformed data must fail, not be silently dropped
+    private static List<List<string>> ReadRowsStrict(string path, string delimiter)
+    {
+        var config = new CsvConfiguration(CultureInfo.InvariantCulture)
+        {
+            Delimiter = delimiter,
+            HasHeaderRecord = false,
+            BadDataFound = args => throw new InvalidDataException(
+                $"Malformed quoting on line {args.Context.Parser?.RawRow}.")
+        };
+
+        var rows = new List<List<string>>();
+        using var reader = new StreamReader(path);
+        using var parser = new CsvParser(reader, config);
+        while (parser.Read())
+            rows.Add(parser.Record!.ToList());
+        return rows;
+    }
 
     private static Encoding ReadEncoding(string path)
     {

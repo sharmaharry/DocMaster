@@ -314,4 +314,40 @@ public class CsvHandlerTests : IDisposable
         Assert.False(result.Success);
         Assert.Equal("id\n1\n", File.ReadAllText(input));
     }
+
+    [Fact]
+    public void ExtractRows_MalformedQuoting_FailsInsteadOfLosingData()
+    {
+        var input = WriteCsv("bad-rows.csv", "id,item,qty\n1,12\" ruler,5\n2,pen,3\n");
+        var output = Path.Combine(_testDir, "bad-rows-out.csv");
+
+        var result = _handler.ExtractRows(input, output, 1, 2);
+
+        Assert.False(result.Success);
+        Assert.False(File.Exists(output));
+    }
+
+    [Fact]
+    public void FindAndReplace_MalformedQuoting_FailsInsteadOfLosingData()
+    {
+        var input = WriteCsv("bad-find.csv", "id,item,qty\n1,12\" ruler,5\n2,pen,3\n");
+        var output = Path.Combine(_testDir, "bad-find-out.csv");
+
+        var result = _handler.FindAndReplace(input, output, "pen", "ink");
+
+        Assert.False(result.Success);
+        Assert.False(File.Exists(output));
+    }
+
+    [Fact]
+    public void ExtractRows_QuotedHeaderContainingComma_KeepsSemicolonDelimiter()
+    {
+        var input = WriteCsv("semi.csv", "\"id,x\";note\n1;a\n2;b\n");
+        var output = Path.Combine(_testDir, "semi-out.csv");
+
+        var result = _handler.ExtractRows(input, output, 2, 2);
+
+        Assert.True(result.Success, result.Message);
+        Assert.Equal(new[] { "2", "b" }, _handler.ReadAsGrid(output, ";")[1]);
+    }
 }

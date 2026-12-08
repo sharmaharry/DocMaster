@@ -405,4 +405,94 @@ public class ExcelHandlerTests : IDisposable
         Assert.Contains("pivot", result.Message);
         Assert.False(File.Exists(output));
     }
+
+    [Fact]
+    public void ExtractSheets_ChartOverRemovedSheet_Fails()
+    {
+        var input = CreateThreeSheets("chart.xlsx", wb =>
+        {
+            var sheet = wb.WorksheetParts.Last();
+            var chart = sheet.AddNewPart<DocumentFormat.OpenXml.Packaging.DrawingsPart>()
+                .AddNewPart<DocumentFormat.OpenXml.Packaging.ChartPart>();
+            chart.ChartSpace = new DocumentFormat.OpenXml.Drawing.Charts.ChartSpace(
+                new DocumentFormat.OpenXml.Drawing.Charts.Chart(
+                    new DocumentFormat.OpenXml.Drawing.Charts.PlotArea(
+                        new DocumentFormat.OpenXml.Drawing.Charts.BarChart(
+                            new DocumentFormat.OpenXml.Drawing.Charts.BarChartSeries(
+                                new DocumentFormat.OpenXml.Drawing.Charts.Values(
+                                    new DocumentFormat.OpenXml.Drawing.Charts.NumberReference(
+                                        new DocumentFormat.OpenXml.Drawing.Charts.Formula("Secret!$A$1"))))))));
+        });
+        var output = Path.Combine(_testDir, "chart-out.xlsx");
+
+        var result = _handler.ExtractSheets(input, output, new[] { "Public", "Other" });
+
+        Assert.False(result.Success);
+        Assert.Contains("chart", result.Message);
+        Assert.False(File.Exists(output));
+    }
+
+    [Fact]
+    public void ExtractSheets_DropsThumbnailAndDocumentPartList()
+    {
+        var input = CreateThreeSheets("props.xlsx");
+        using (var doc = DocumentFormat.OpenXml.Packaging.SpreadsheetDocument.Open(input, true))
+        {
+            doc.AddNewPart<DocumentFormat.OpenXml.Packaging.ThumbnailPart>("image/jpeg", "rIdThumb")
+                .FeedData(new MemoryStream(new byte[] { 1, 2, 3 }));
+            doc.AddExtendedFilePropertiesPart().Properties = new DocumentFormat.OpenXml.ExtendedProperties.Properties(
+                new DocumentFormat.OpenXml.ExtendedProperties.Application("Secret"));
+        }
+        var output = Path.Combine(_testDir, "props-out.xlsx");
+
+        _handler.ExtractSheets(input, output, new[] { "Public" });
+
+        using var saved = DocumentFormat.OpenXml.Packaging.SpreadsheetDocument.Open(output, false);
+        Assert.Null(saved.ThumbnailPart);
+        Assert.Null(saved.ExtendedFilePropertiesPart);
+    }
+
+    [Fact]
+    public void ExtractSheets_ClearsCachedValuesOfExternalLinks()
+    {
+        var input = CreateThreeSheets("extern.xlsx", wb =>
+            wb.AddNewPart<DocumentFormat.OpenXml.Packaging.ExternalWorkbookPart>().ExternalLink =
+                new DocumentFormat.OpenXml.Spreadsheet.ExternalLink(
+                    new DocumentFormat.OpenXml.Spreadsheet.ExternalBook(
+                        new DocumentFormat.OpenXml.Spreadsheet.SheetDataSet())));
+        var output = Path.Combine(_testDir, "extern-out.xlsx");
+
+        _handler.ExtractSheets(input, output, new[] { "Public" });
+
+        using var saved = DocumentFormat.OpenXml.Packaging.SpreadsheetDocument.Open(output, false);
+        var link = saved.WorkbookPart!.ExternalWorkbookParts.Single().ExternalLink!;
+        Assert.Empty(link.Descendants<DocumentFormat.OpenXml.Spreadsheet.SheetDataSet>());
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void ExtractSheets_CachesThatCannotBeChecked_Fail(bool slicer)
+    {
+        var input = CreateThreeSheets("cache.xlsx", wb =>
+        {
+            if (slicer)
+            {
+                wb.AddNewPart<DocumentFormat.OpenXml.Packaging.SlicerCachePart>();
+            }
+            else
+            {
+                wb.AddExtendedPart(
+                    "http://schemas.openxmlformats.org/officeDocument/2006/relationships/powerPivotData",
+                    "application/vnd.openxmlformats-officedocument.model+data", "data")
+                    .FeedData(new MemoryStream(new byte[] { 1 }));
+            }
+        });
+        var output = Path.Combine(_testDir, "cache-out.xlsx");
+
+        var result = _handler.ExtractSheets(input, output, new[] { "Public" });
+
+        Assert.False(result.Success);
+        Assert.False(File.Exists(output));
+    }
 }

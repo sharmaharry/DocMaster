@@ -443,6 +443,10 @@ public class ExcelHandler : IDocumentHandler, IPasswordRemover, IDocumentCreator
                 if (leaks)
                     return DocumentResult.Fail(
                         "A pivot table cache may hold data from a removed sheet. Remove the pivot table first.");
+
+                var blocker = removedNames.Count > 0 ? FindRetainedData(source.WorkbookPart!, wanted, removedNames) : null;
+                if (blocker != null)
+                    return DocumentResult.Fail(blocker);
             }
 
             File.Copy(inputPath, outputPath, true);
@@ -466,6 +470,20 @@ public class ExcelHandler : IDocumentHandler, IPasswordRemover, IDocumentCreator
             if (workbookPart.CalculationChainPart != null)
                 workbookPart.DeletePart(workbookPart.CalculationChainPart);
 
+            if (removedNames.Count > 0)
+            {
+                // The preview picture and the list of sheet names would still show what was removed
+                if (doc.ThumbnailPart != null) doc.DeletePart(doc.ThumbnailPart);
+                if (doc.ExtendedFilePropertiesPart != null) doc.DeletePart(doc.ExtendedFilePropertiesPart);
+
+                // Cached values from other workbooks are re-read from the source file when needed
+                foreach (var link in workbookPart.ExternalWorkbookParts)
+                {
+                    link.ExternalLink?.Descendants<SheetDataSet>().ToList().ForEach(cache => cache.Remove());
+                    link.ExternalLink?.Save();
+                }
+            }
+
             SelectFirstVisibleSheet(workbookPart, kept);
             PruneSharedStrings(workbookPart);
 
@@ -481,11 +499,49 @@ public class ExcelHandler : IDocumentHandler, IPasswordRemover, IDocumentCreator
         }
         catch (Exception ex)
         {
-            // Only delete what this call created, never a file that was already there
+            // Do not leave a partial result. Before the copy, an existing file is left alone
             if (copied && File.Exists(outputPath)) File.Delete(outputPath);
             return DocumentResult.Fail($"Failed to extract sheets: {ex.Message}");
         }
     }
+
+    // Data that stays in the file after its sheet is gone, and cannot be safely cut out
+    private static string? FindRetainedData(WorkbookPart workbookPart, HashSet<string> wanted,
+        List<string> removedNames)
+    {
+        if (workbookPart.GetPartsOfType<SlicerCachePart>().Any()
+            || workbookPart.GetPartsOfType<TimeLineCachePart>().Any())
+            return "A slicer or timeline may hold data from a removed sheet. Remove it first.";
+
+        if (workbookPart.Parts.Any(p => p.OpenXmlPart.ContentType.Contains("model+data")))
+            return "The workbook data model may hold data from a removed sheet. Remove it first.";
+
+        var sheets = workbookPart.Workbook!.Sheets!.Elements<Sheet>().ToList();
+        bool IsRemoved(Sheet sheet) => !wanted.Contains(sheet.Name!.Value!);
+
+        var lostNames = workbookPart.Workbook.DefinedNames?.Elements<DefinedName>()
+            .Where(n => (n.LocalSheetId?.Value is { } position && IsRemoved(sheets[(int)position]))
+                        || removedNames.Any(removed => RefersToSheet(n.Text, removed)))
+            .Select(n => n.Name!.Value!)
+            .ToList() ?? new List<string>();
+
+        var charts = sheets.Where(s => !IsRemoved(s))
+            .SelectMany(s => DescendantParts(workbookPart.GetPartById(s.Id!.Value!)))
+            .Where(p => p is ChartPart or ExtendedChartPart);
+
+        var usesRemovedData = charts.Any(chart => chart.RootElement!.Descendants()
+            .Where(e => e.LocalName == "f")
+            .Any(e => removedNames.Any(removed => RefersToSheet(e.InnerText, removed))
+                      || lostNames.Any(name => Regex.IsMatch(e.InnerText, $@"!{Regex.Escape(name)}$"))));
+
+        return usesRemovedData
+            ? "A chart on a kept sheet uses data from a removed sheet, and would carry a copy of it. " +
+              "Keep that sheet or remove the chart first."
+            : null;
+    }
+
+    private static IEnumerable<OpenXmlPart> DescendantParts(OpenXmlPart part) =>
+        part.Parts.SelectMany(child => DescendantParts(child.OpenXmlPart).Prepend(child.OpenXmlPart));
 
     private static bool RefersToSheet(string formula, string sheet) =>
         formula.Contains($"'{sheet.Replace("'", "''")}'!", StringComparison.OrdinalIgnoreCase)

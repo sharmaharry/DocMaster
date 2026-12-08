@@ -255,6 +255,10 @@ public class PowerPointHandler : IDocumentHandler, IPasswordRemover, IDocumentCr
                 return DocumentResult.Fail(
                     $"Invalid slide range {startSlide}-{endSlide}. Presentation has {total} slides.");
 
+            if (HasZoomPreviewOfRemovedSlide(inputPath, startSlide, endSlide))
+                return DocumentResult.Fail(
+                    "A slide or section zoom on a kept slide shows a picture of a removed slide. Delete the zoom first.");
+
             File.Copy(inputPath, outputPath, true);
             copied = true;
             using var doc = PresentationDocument.Open(outputPath, true);
@@ -270,18 +274,17 @@ public class PowerPointHandler : IDocumentHandler, IPasswordRemover, IDocumentCr
             var removedIds = removed.Select(id => id.Id!.Value).ToHashSet();
             var removedRelationships = removed.Select(id => id.RelationshipId!.Value!).ToHashSet();
 
-            // Links between slides would otherwise keep a removed slide inside the file
-            foreach (var slidePart in presentationPart.SlideParts.ToList())
+            // Any link to a removed slide (from another slide, view settings and so on) keeps it in the file
+            foreach (var owner in ReachableParts(doc, removedParts).Where(p => p != presentationPart).ToList())
             {
-                foreach (var link in slidePart.Parts.Where(p => removedParts.Contains(p.OpenXmlPart)).ToList())
+                foreach (var link in owner.Parts.Where(p => removedParts.Contains(p.OpenXmlPart)).ToList())
                 {
-                    var clicks = slidePart.Slide!.Descendants<Drawing.HyperlinkOnClick>()
-                        .Where(h => h.Id?.Value == link.RelationshipId).ToList();
-                    clicks.ForEach(h => h.Remove());
-                    var hovers = slidePart.Slide.Descendants<Drawing.HyperlinkOnHover>()
-                        .Where(h => h.Id?.Value == link.RelationshipId).ToList();
-                    hovers.ForEach(h => h.Remove());
-                    slidePart.DeletePart(link.RelationshipId);
+                    owner.RootElement?.Descendants()
+                        .Where(e => e.GetAttributes().Any(a =>
+                            a.NamespaceUri == RelationshipNamespace && a.Value == link.RelationshipId))
+                        .ToList()
+                        .ForEach(e => e.Remove());
+                    owner.DeletePart(link.RelationshipId);
                 }
             }
 
@@ -311,15 +314,63 @@ public class PowerPointHandler : IDocumentHandler, IPasswordRemover, IDocumentCr
                 presentationPart.DeletePart(part);
             }
 
+            if (removed.Count > 0)
+            {
+                // The preview picture and the list of slide titles would still show what was removed
+                if (doc.ThumbnailPart != null) doc.DeletePart(doc.ThumbnailPart);
+                if (doc.ExtendedFilePropertiesPart != null) doc.DeletePart(doc.ExtendedFilePropertiesPart);
+            }
+
+            if (ReachableParts(doc, new HashSet<OpenXmlPart>()).Any(removedParts.Contains))
+                throw new InvalidOperationException("A removed slide is still referenced inside the file.");
+
             presentation.Save();
             return DocumentResult.Ok($"Extracted slides {startSlide}-{endSlide}.", outputPath);
         }
         catch (Exception ex)
         {
-            // Only delete what this call created, never a file that was already there
+            // Do not leave a partial result. Before the copy, an existing file is left alone
             if (copied && File.Exists(outputPath)) File.Delete(outputPath);
             return DocumentResult.Fail($"Failed to extract slides: {ex.Message}");
         }
+    }
+
+    private const string RelationshipNamespace =
+        "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+
+    private static HashSet<OpenXmlPart> ReachableParts(OpenXmlPartContainer root, HashSet<OpenXmlPart> doNotEnter)
+    {
+        var found = new HashSet<OpenXmlPart>();
+        var queue = new Queue<OpenXmlPartContainer>(new[] { root });
+        while (queue.Count > 0)
+        {
+            foreach (var child in queue.Dequeue().Parts.Select(p => p.OpenXmlPart))
+            {
+                if (!doNotEnter.Contains(child) && found.Add(child))
+                    queue.Enqueue(child);
+            }
+        }
+
+        return found;
+    }
+
+    // A zoom stores a rendered picture of its target slide
+    private static bool HasZoomPreviewOfRemovedSlide(string path, int startSlide, int endSlide)
+    {
+        using var doc = PresentationDocument.Open(path, false);
+        var presentationPart = doc.PresentationPart!;
+        var ids = presentationPart.Presentation!.SlideIdList!.Elements<SlideId>().ToList();
+        var removedIds = ids.Where((_, i) => i < startSlide - 1 || i >= endSlide)
+            .Select(id => id.Id!.Value.ToString())
+            .ToHashSet();
+        if (removedIds.Count == 0) return false;
+
+        return ids.Skip(startSlide - 1).Take(endSlide - startSlide + 1)
+            .Select(id => (SlidePart)presentationPart.GetPartById(id.RelationshipId!))
+            .SelectMany(part => part.Slide!.Descendants())
+            .Any(e => e.LocalName == "sectionZmObj"
+                      || (e.LocalName == "sldZmObj"
+                          && e.GetAttributes().Any(a => a.LocalName == "sldId" && removedIds.Contains(a.Value!))));
     }
 
     /// <summary>

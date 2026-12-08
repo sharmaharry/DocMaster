@@ -27,7 +27,8 @@ Created by **Heera Sharma**.
 
 ¹ Office files that need a password to open cannot be decrypted.  
 ² PDF protection removal needs the owner password.  
-Find \& Replace leaves Excel table header cells unchanged, and CSV/TSV files must be UTF-8 or UTF-16.
+Find & Replace leaves Excel table header cells unchanged, and CSV/TSV files must be UTF-8 or UTF-16.  
+Extraction is refused when removed content would stay in the new file, for example a chart or pivot table built on a removed sheet. It has not yet been checked against files opened in Microsoft Office.
 
 ---
 
