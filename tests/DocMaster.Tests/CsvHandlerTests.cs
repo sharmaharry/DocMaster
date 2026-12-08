@@ -159,4 +159,59 @@ public class CsvHandlerTests : IDisposable
         Assert.True(result.Success);
         Assert.True(File.Exists(xlsxPath));
     }
+
+    [Fact]
+    public void FindAndReplace_ReplacesFieldsIncludingHeader()
+    {
+        var input = Path.Combine(_testDir, "in.csv");
+        var output = Path.Combine(_testDir, "out.csv");
+        File.WriteAllText(input, "city,city code\ncity hall,CITY\n");
+
+        var result = _handler.FindAndReplace(input, output, "city", "town, new");
+
+        Assert.True(result.Success, result.Message);
+        Assert.Equal("Replaced 3 occurrence(s) of 'city'.", result.Message);
+        var grid = _handler.ReadAsGrid(output, ",");
+        Assert.Equal(new[] { "town, new", "town, new code" }, grid[0]);
+        Assert.Equal(new[] { "town, new hall", "CITY" }, grid[1]);
+    }
+
+    [Fact]
+    public void FindAndReplace_Tsv_KeepsTabDelimiter()
+    {
+        var input = Path.Combine(_testDir, "in.tsv");
+        var output = Path.Combine(_testDir, "out.tsv");
+        File.WriteAllText(input, "a,b,c\td\n");
+
+        _handler.FindAndReplace(input, output, "d", "e");
+
+        Assert.Equal("a,b,c\te", File.ReadAllText(output).TrimEnd());
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void FindAndReplace_KeepsByteOrderMarkChoice(bool withBom)
+    {
+        var input = Path.Combine(_testDir, "bom.csv");
+        var output = Path.Combine(_testDir, "bom-out.csv");
+        File.WriteAllText(input, "name,café\n", new System.Text.UTF8Encoding(withBom));
+
+        _handler.FindAndReplace(input, output, "name", "nom");
+
+        Assert.Equal(withBom, File.ReadAllBytes(output)[0] == 0xEF);
+        Assert.Contains("café", File.ReadAllText(output));
+    }
+
+    [Fact]
+    public void FindAndReplace_OutputSameAsInput_Fails()
+    {
+        var input = Path.Combine(_testDir, "same.csv");
+        File.WriteAllText(input, "a,b\n");
+
+        var result = _handler.FindAndReplace(input, input, "a", "z");
+
+        Assert.False(result.Success);
+        Assert.Equal("a,b\n", File.ReadAllText(input));
+    }
 }
