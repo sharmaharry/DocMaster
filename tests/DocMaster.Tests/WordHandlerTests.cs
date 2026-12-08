@@ -133,4 +133,99 @@ public class WordHandlerTests : IDisposable
         var count = _handler.GetWordCount(path);
         Assert.True(count > 0);
     }
+
+    private string CreateDocx(string name, params DocumentFormat.OpenXml.OpenXmlElement[] runs)
+    {
+        var path = Path.Combine(_testDir, name);
+        _handler.CreateEmpty(path);
+        using var doc = DocumentFormat.OpenXml.Packaging.WordprocessingDocument.Open(path, true);
+        var body = doc.MainDocumentPart!.Document!.Body!;
+        body.RemoveAllChildren<DocumentFormat.OpenXml.Wordprocessing.Paragraph>();
+        body.PrependChild(new DocumentFormat.OpenXml.Wordprocessing.Paragraph(runs));
+        return path;
+    }
+
+    private static DocumentFormat.OpenXml.Wordprocessing.Run Run(string text) =>
+        new(new DocumentFormat.OpenXml.Wordprocessing.Text(text)
+        {
+            Space = DocumentFormat.OpenXml.SpaceProcessingModeValues.Preserve
+        });
+
+    private static string BodyText(string path)
+    {
+        using var doc = DocumentFormat.OpenXml.Packaging.WordprocessingDocument.Open(path, false);
+        return doc.MainDocumentPart!.Document!.Body!.InnerText;
+    }
+
+    [Fact]
+    public void FindAndReplace_MatchSplitAcrossRuns_IsReplaced()
+    {
+        var input = CreateDocx("split.docx", Run("Hello Wo"), Run("r"), Run("ld today"));
+        var output = Path.Combine(_testDir, "split-out.docx");
+
+        var result = _handler.FindAndReplace(input, output, "World", "There");
+
+        Assert.True(result.Success, result.Message);
+        Assert.Equal("Replaced 1 occurrence(s) of 'World'.", result.Message);
+        Assert.Equal("Hello There today", BodyText(output));
+        Assert.Equal("Hello World today", BodyText(input));
+    }
+
+    [Fact]
+    public void FindAndReplace_ReplacementContainsSearchText_ReplacesEachOnce()
+    {
+        var input = CreateDocx("grow.docx", Run("a-a"));
+        var output = Path.Combine(_testDir, "grow-out.docx");
+
+        var result = _handler.FindAndReplace(input, output, "a", "aa");
+
+        Assert.Equal("Replaced 2 occurrence(s) of 'a'.", result.Message);
+        Assert.Equal("aa-aa", BodyText(output));
+    }
+
+    [Fact]
+    public void FindAndReplace_DoesNotMatchAcrossTab()
+    {
+        var tab = new DocumentFormat.OpenXml.Wordprocessing.Run(
+            new DocumentFormat.OpenXml.Wordprocessing.TabChar());
+        var input = CreateDocx("tab.docx", Run("foo"), tab, Run("bar"));
+
+        var result = _handler.FindAndReplace(input, Path.Combine(_testDir, "tab-out.docx"), "foobar", "x");
+
+        Assert.Equal("Replaced 0 occurrence(s) of 'foobar'.", result.Message);
+    }
+
+    [Fact]
+    public void FindAndReplace_EmptyFind_Fails()
+    {
+        var input = CreateDocx("empty-find.docx", Run("text"));
+
+        var result = _handler.FindAndReplace(input, Path.Combine(_testDir, "o.docx"), "", "x");
+
+        Assert.False(result.Success);
+    }
+
+    [Fact]
+    public void FindAndReplace_OutputSameAsInput_Fails()
+    {
+        var input = CreateDocx("same.docx", Run("text"));
+
+        var result = _handler.FindAndReplace(input, input, "text", "x");
+
+        Assert.False(result.Success);
+        Assert.Equal("text", BodyText(input));
+    }
+
+    [Fact]
+    public void FindAndReplace_EncryptedInput_Fails()
+    {
+        var input = Path.Combine(_testDir, "locked.docx");
+        File.WriteAllBytes(input, new byte[] { 0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1 });
+        var output = Path.Combine(_testDir, "locked-out.docx");
+
+        var result = _handler.FindAndReplace(input, output, "a", "b");
+
+        Assert.False(result.Success);
+        Assert.False(File.Exists(output));
+    }
 }
