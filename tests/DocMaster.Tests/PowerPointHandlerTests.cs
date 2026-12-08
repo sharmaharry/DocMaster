@@ -114,4 +114,69 @@ public class PowerPointHandlerTests : IDisposable
 
         Assert.False(_handler.IsProtected(path));
     }
+
+    private string CreateDeckWithRuns(string name, params DocumentFormat.OpenXml.OpenXmlElement[] children)
+    {
+        var path = Path.Combine(_testDir, name);
+        _handler.CreateWithSlides(path, new() { ("Title", "placeholder") });
+        using var doc = DocumentFormat.OpenXml.Packaging.PresentationDocument.Open(path, true);
+        var slide = doc.PresentationPart!.SlideParts.First().Slide!;
+        var paragraph = slide.Descendants<DocumentFormat.OpenXml.Drawing.Paragraph>().Last();
+        paragraph.RemoveAllChildren();
+        paragraph.Append(children);
+        return path;
+    }
+
+    private static DocumentFormat.OpenXml.Drawing.Run SlideRun(string text) =>
+        new(new DocumentFormat.OpenXml.Drawing.Text(text));
+
+    [Fact]
+    public void FindAndReplace_ReplacesSplitRunsAndNotes()
+    {
+        var input = CreateDeckWithRuns("deck.pptx", SlideRun("Qua"), SlideRun("rterly report"));
+        using (var doc = DocumentFormat.OpenXml.Packaging.PresentationDocument.Open(input, true))
+        {
+            var notes = doc.PresentationPart!.SlideParts.First()
+                .AddNewPart<DocumentFormat.OpenXml.Packaging.NotesSlidePart>();
+            notes.NotesSlide = new DocumentFormat.OpenXml.Presentation.NotesSlide(
+                new DocumentFormat.OpenXml.Presentation.CommonSlideData(
+                    new DocumentFormat.OpenXml.Presentation.ShapeTree(
+                        new DocumentFormat.OpenXml.Presentation.Shape(
+                            new DocumentFormat.OpenXml.Presentation.TextBody(
+                                new DocumentFormat.OpenXml.Drawing.BodyProperties(),
+                                new DocumentFormat.OpenXml.Drawing.Paragraph(SlideRun("Quarterly notes")))))));
+        }
+        var output = Path.Combine(_testDir, "deck-out.pptx");
+
+        var result = _handler.FindAndReplace(input, output, "Quarterly", "Annual");
+
+        Assert.True(result.Success, result.Message);
+        Assert.Equal("Replaced 2 occurrence(s) of 'Quarterly'.", result.Message);
+        var text = _handler.ExtractText(output);
+        Assert.Contains("Annual", text);
+        Assert.Contains("Annual notes", text);
+        Assert.Contains("Qua", _handler.ExtractText(input));
+    }
+
+    [Fact]
+    public void FindAndReplace_DoesNotMatchAcrossLineBreak()
+    {
+        var input = CreateDeckWithRuns("br.pptx",
+            SlideRun("foo"), new DocumentFormat.OpenXml.Drawing.Break(), SlideRun("bar"));
+
+        var result = _handler.FindAndReplace(input, Path.Combine(_testDir, "br-out.pptx"), "foobar", "x");
+
+        Assert.Equal("Replaced 0 occurrence(s) of 'foobar'.", result.Message);
+    }
+
+    [Fact]
+    public void FindAndReplace_EmptyFind_Fails()
+    {
+        var input = Path.Combine(_testDir, "e.pptx");
+        _handler.CreateEmpty(input);
+
+        var result = _handler.FindAndReplace(input, Path.Combine(_testDir, "e-out.pptx"), "", "x");
+
+        Assert.False(result.Success);
+    }
 }
