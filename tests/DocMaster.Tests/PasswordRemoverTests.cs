@@ -109,7 +109,7 @@ public class PasswordRemoverTests : IDisposable
     {
         var inputPath = Path.Combine(_testDir, "input.docx");
         var outputPath = Path.Combine(_testDir, "output.docx");
-        new DocMaster.Word.WordHandler().CreateWithContent(inputPath, "Content", "Title");
+        new DocMaster.Word.WordHandler().CreateWithContent(inputPath, "Content", new DocMaster.Word.WordDocumentOptions { Title = "Title" });
 
         var result = _remover.RemoveEditingRestrictions(inputPath, outputPath);
 
@@ -144,16 +144,27 @@ public class PasswordRemoverTests : IDisposable
     }
 
     [Fact]
-    public void ScanDirectory_FindsDocuments()
+    public void ScanDirectory_ReturnsOnlyProtectedDocuments()
     {
         var docxPath = Path.Combine(_testDir, "scan.docx");
         var xlsxPath = Path.Combine(_testDir, "scan.xlsx");
         new DocMaster.Word.WordHandler().CreateEmpty(docxPath);
         new DocMaster.Excel.ExcelHandler().CreateEmpty(xlsxPath);
 
+        using (var doc = DocumentFormat.OpenXml.Packaging.WordprocessingDocument.Open(docxPath, true))
+        {
+            var main = doc.MainDocumentPart!;
+            var part = main.DocumentSettingsPart
+                ?? main.AddNewPart<DocumentFormat.OpenXml.Packaging.DocumentSettingsPart>();
+            part.Settings ??= new DocumentFormat.OpenXml.Wordprocessing.Settings();
+            part.Settings.AppendChild(new DocumentFormat.OpenXml.Wordprocessing.DocumentProtection());
+            part.Settings.Save();
+        }
+
         var results = _remover.ScanDirectory(_testDir);
 
-        Assert.True(results.Count >= 2);
+        var result = Assert.Single(results);
+        Assert.Equal(docxPath, result.FilePath);
     }
 
     [Fact]

@@ -353,9 +353,9 @@ public class PdfHandler : IDocumentHandler, IDocumentCreator
             var sb = new StringBuilder();
             foreach (var item in content.Elements)
             {
-                if (item is PdfSharpCore.Pdf.PdfReference reference)
+                if (item is PdfSharpCore.Pdf.Advanced.PdfReference reference)
                 {
-                    var stream = reference.Value as PdfSharpCore.Pdf.Advanced.PdfDictionary;
+                    var stream = reference.Value as PdfSharpCore.Pdf.PdfDictionary;
                     if (stream != null && stream.Stream != null)
                     {
                         var bytes = stream.Stream.UnfilteredValue;

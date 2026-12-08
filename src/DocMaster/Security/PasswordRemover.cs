@@ -50,7 +50,8 @@ public class PasswordRemover
             DocumentType.Xlsx or DocumentType.Xlsm => _excelHandler.IsProtected(filePath),
             DocumentType.Pptx => _pptHandler.IsProtected(filePath),
             DocumentType.Pdf => _pdfHandler.IsProtected(filePath),
-            _ => false
+            DocumentType.Csv or DocumentType.Tsv => false, // CSV/TSV can't be protected
+            _ => throw new NotSupportedException($"Unsupported document type: {Path.GetExtension(filePath)}")
         };
     }
 

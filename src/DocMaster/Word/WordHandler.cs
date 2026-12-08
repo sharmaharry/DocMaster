@@ -5,6 +5,7 @@ using DocumentFormat.OpenXml;
 using DocumentFormat.OpenXml.Packaging;
 using DocumentFormat.OpenXml.Wordprocessing;
 using DocMaster.Common;
+using DocumentType = DocMaster.Common.DocumentType;
 
 namespace DocMaster.Word;
 
@@ -403,7 +404,6 @@ public class WordHandler : IDocumentHandler, IPasswordRemover, IDocumentCreator
         {
             // Open encrypted package with password
             using var package = Package.Open(inputPath, FileMode.Open, FileAccess.Read);
-            var encryptedPackage = new System.IO.Packaging.EncryptedPackageEnvelope();
             // Note: Full decryption of Office files requires COM interop or third-party library
             // This is a limitation - OpenXML SDK cannot decrypt files directly
             return DocumentResult.Fail(

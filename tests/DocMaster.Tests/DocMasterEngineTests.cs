@@ -95,7 +95,7 @@ public class DocMasterEngineTests : IDisposable
     public void ExtractText_WorksForDocx()
     {
         var path = Path.Combine(_testDir, "test.docx");
-        _engine.Word.CreateWithContent(path, "Engine test content", "Title");
+        _engine.Word.CreateWithContent(path, "Engine test content", new DocMaster.Word.WordDocumentOptions { Title = "Title" });
 
         var text = _engine.ExtractText(path);
 

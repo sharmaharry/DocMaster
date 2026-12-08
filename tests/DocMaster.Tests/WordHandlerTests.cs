@@ -52,7 +52,7 @@ public class WordHandlerTests : IDisposable
     public void CreateWithContent_CreatesDocxWithText()
     {
         var path = Path.Combine(_testDir, "content.docx");
-        var result = _handler.CreateWithContent(path, "Hello World", "Test Title");
+        var result = _handler.CreateWithContent(path, "Hello World", new DocMaster.Word.WordDocumentOptions { Title = "Test Title" });
 
         Assert.True(result.Success);
         Assert.True(File.Exists(path));
@@ -65,7 +65,7 @@ public class WordHandlerTests : IDisposable
     public void GetMetadata_ReturnsCorrectType()
     {
         var path = Path.Combine(_testDir, "meta.docx");
-        _handler.CreateWithContent(path, "Content", "My Title");
+        _handler.CreateWithContent(path, "Content", new DocMaster.Word.WordDocumentOptions { Title = "My Title" });
 
         var metadata = _handler.GetMetadata(path);
 
@@ -78,7 +78,7 @@ public class WordHandlerTests : IDisposable
     public void ExtractText_ReturnsContent()
     {
         var path = Path.Combine(_testDir, "extract.docx");
-        _handler.CreateWithContent(path, "Test paragraph content", "Title");
+        _handler.CreateWithContent(path, "Test paragraph content", new DocMaster.Word.WordDocumentOptions { Title = "Title" });
 
         var text = _handler.ExtractText(path);
 
@@ -99,7 +99,7 @@ public class WordHandlerTests : IDisposable
     {
         var inputPath = Path.Combine(_testDir, "replace_in.docx");
         var outputPath = Path.Combine(_testDir, "replace_out.docx");
-        _handler.CreateWithContent(inputPath, "Hello World", "Title");
+        _handler.CreateWithContent(inputPath, "Hello World", new DocMaster.Word.WordDocumentOptions { Title = "Title" });
 
         var result = _handler.FindAndReplace(inputPath, outputPath, "Hello", "Goodbye");
 
@@ -115,8 +115,8 @@ public class WordHandlerTests : IDisposable
         var path2 = Path.Combine(_testDir, "merge2.docx");
         var outputPath = Path.Combine(_testDir, "merged.docx");
 
-        _handler.CreateWithContent(path1, "First document", "Doc1");
-        _handler.CreateWithContent(path2, "Second document", "Doc2");
+        _handler.CreateWithContent(path1, "First document", new DocMaster.Word.WordDocumentOptions { Title = "Doc1" });
+        _handler.CreateWithContent(path2, "Second document", new DocMaster.Word.WordDocumentOptions { Title = "Doc2" });
 
         var result = _handler.MergeDocuments(new[] { path1, path2 }, outputPath);
 
@@ -128,7 +128,7 @@ public class WordHandlerTests : IDisposable
     public void GetWordCount_ReturnsPositiveCount()
     {
         var path = Path.Combine(_testDir, "wordcount.docx");
-        _handler.CreateWithContent(path, "One two three four five", "Title");
+        _handler.CreateWithContent(path, "One two three four five", new DocMaster.Word.WordDocumentOptions { Title = "Title" });
 
         var count = _handler.GetWordCount(path);
         Assert.True(count > 0);
