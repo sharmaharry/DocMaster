@@ -245,4 +245,164 @@ public class ExcelHandlerTests : IDisposable
         Assert.Equal("Old Name", _handler.GetCellValue(output, "Sheet1", "A1"));
         Assert.Equal("New Name", _handler.GetCellValue(output, "Sheet1", "A2"));
     }
+
+    // Three sheets. "Secret" comes first so that kept sheets change position.
+    private string CreateThreeSheets(string name,
+        Action<DocumentFormat.OpenXml.Packaging.WorkbookPart>? customize = null)
+    {
+        var path = Path.Combine(_testDir, name);
+        _handler.CreateFromData(path, new() { new() { "x" } }, "Secret");
+        using var doc = DocumentFormat.OpenXml.Packaging.SpreadsheetDocument.Open(path, true);
+        var workbookPart = doc.WorkbookPart!;
+        var strings = workbookPart.AddNewPart<DocumentFormat.OpenXml.Packaging.SharedStringTablePart>();
+        strings.SharedStringTable = new DocumentFormat.OpenXml.Spreadsheet.SharedStringTable(
+            new[] { "salary-data", "public-data", "other-data" }.Select(text =>
+                new DocumentFormat.OpenXml.Spreadsheet.SharedStringItem(
+                    new DocumentFormat.OpenXml.Spreadsheet.Text(text))));
+
+        var sheets = workbookPart.Workbook!.Sheets!;
+        var first = workbookPart.WorksheetParts.First();
+        SetSharedCell(first, 0);
+        foreach (var (sheetName, id) in new[] { ("Public", 2u), ("Other", 3u) })
+        {
+            var part = workbookPart.AddNewPart<DocumentFormat.OpenXml.Packaging.WorksheetPart>();
+            part.Worksheet = new DocumentFormat.OpenXml.Spreadsheet.Worksheet(
+                new DocumentFormat.OpenXml.Spreadsheet.SheetData(
+                    new DocumentFormat.OpenXml.Spreadsheet.Row(
+                        new DocumentFormat.OpenXml.Spreadsheet.Cell { CellReference = "A1" }) { RowIndex = 1 }));
+            SetSharedCell(part, (int)id - 1);
+            sheets.Append(new DocumentFormat.OpenXml.Spreadsheet.Sheet
+            {
+                Id = workbookPart.GetIdOfPart(part), SheetId = id, Name = sheetName
+            });
+        }
+
+        customize?.Invoke(workbookPart);
+        return path;
+    }
+
+    private static void SetSharedCell(DocumentFormat.OpenXml.Packaging.WorksheetPart part, int index)
+    {
+        var cell = part.Worksheet!.Descendants<DocumentFormat.OpenXml.Spreadsheet.Cell>().First();
+        cell.DataType = DocumentFormat.OpenXml.Spreadsheet.CellValues.SharedString;
+        cell.CellValue = new DocumentFormat.OpenXml.Spreadsheet.CellValue(index.ToString());
+    }
+
+    private static void AssertValid(string path)
+    {
+        using var doc = DocumentFormat.OpenXml.Packaging.SpreadsheetDocument.Open(path, false);
+        var errors = new DocumentFormat.OpenXml.Validation.OpenXmlValidator().Validate(doc);
+        Assert.Equal(Array.Empty<string>(), errors.Select(e => e.Description).ToArray());
+    }
+
+    private static string AllXml(string path)
+    {
+        using var zip = System.IO.Compression.ZipFile.OpenRead(path);
+        return string.Concat(zip.Entries.Select(e =>
+        {
+            using var reader = new StreamReader(e.Open());
+            return reader.ReadToEnd();
+        }));
+    }
+
+    [Fact]
+    public void ExtractSheets_KeepsNamedSheetsInWorkbookOrder()
+    {
+        var input = CreateThreeSheets("three.xlsx");
+        var output = Path.Combine(_testDir, "two.xlsx");
+
+        var result = _handler.ExtractSheets(input, output, new[] { "Other", "Public" });
+
+        Assert.True(result.Success, result.Message);
+        Assert.Equal(new[] { "Public", "Other" }, _handler.GetSheetNames(output));
+        Assert.Equal("public-data", _handler.GetCellValue(output, "Public", "A1"));
+        Assert.Equal("other-data", _handler.GetCellValue(output, "Other", "A1"));
+        Assert.Equal(3, _handler.GetSheetNames(input).Count);
+        AssertValid(output);
+    }
+
+    [Fact]
+    public void ExtractSheets_LeavesNoTraceOfRemovedData()
+    {
+        var input = CreateThreeSheets("trace.xlsx");
+        var output = Path.Combine(_testDir, "trace-out.xlsx");
+
+        _handler.ExtractSheets(input, output, new[] { "Public" });
+
+        var xml = AllXml(output);
+        Assert.Contains("public-data", xml);
+        Assert.DoesNotContain("salary-data", xml);
+        Assert.DoesNotContain("Secret", xml);
+    }
+
+    [Fact]
+    public void ExtractSheets_RenumbersAndRemovesDefinedNames()
+    {
+        var input = CreateThreeSheets("names.xlsx", wb => wb.Workbook!.DefinedNames =
+            new DocumentFormat.OpenXml.Spreadsheet.DefinedNames(
+                new DocumentFormat.OpenXml.Spreadsheet.DefinedName("Public!$A$1") { Name = "Local", LocalSheetId = 1 },
+                new DocumentFormat.OpenXml.Spreadsheet.DefinedName("Secret!$A$1") { Name = "Gone" }));
+        var output = Path.Combine(_testDir, "names-out.xlsx");
+
+        _handler.ExtractSheets(input, output, new[] { "Public" });
+
+        using var doc = DocumentFormat.OpenXml.Packaging.SpreadsheetDocument.Open(output, false);
+        var name = doc.WorkbookPart!.Workbook!.DefinedNames!
+            .Elements<DocumentFormat.OpenXml.Spreadsheet.DefinedName>().Single();
+        Assert.Equal("Local", name.Name!.Value);
+        Assert.Equal(0u, name.LocalSheetId!.Value);
+    }
+
+    [Fact]
+    public void ExtractSheets_ReportsFormulasThatPointToRemovedSheets()
+    {
+        var input = CreateThreeSheets("refs.xlsx", wb =>
+        {
+            var cell = wb.WorksheetParts.Last().Worksheet!
+                .Descendants<DocumentFormat.OpenXml.Spreadsheet.Cell>().First();
+            cell.DataType = null;
+            cell.CellValue = null;
+            cell.CellFormula = new DocumentFormat.OpenXml.Spreadsheet.CellFormula("Secret!A1");
+        });
+
+        var result = _handler.ExtractSheets(input, Path.Combine(_testDir, "refs-out.xlsx"),
+            new[] { "Public", "Other" });
+
+        Assert.Equal("Extracted 2 sheet(s). 1 formula(s) refer to removed sheets and will break.", result.Message);
+    }
+
+    [Theory]
+    [InlineData("Nope")]
+    [InlineData(null)]
+    public void ExtractSheets_UnknownOrNoSheet_Fails(string? name)
+    {
+        var input = CreateThreeSheets("bad.xlsx");
+        var output = Path.Combine(_testDir, "bad-out.xlsx");
+
+        var result = _handler.ExtractSheets(input, output,
+            name == null ? Array.Empty<string>() : new[] { name });
+
+        Assert.False(result.Success);
+        Assert.False(File.Exists(output));
+    }
+
+    [Fact]
+    public void ExtractSheets_PivotCacheOfRemovedSheet_Fails()
+    {
+        var input = CreateThreeSheets("pivot.xlsx", wb =>
+        {
+            var cache = wb.AddNewPart<DocumentFormat.OpenXml.Packaging.PivotTableCacheDefinitionPart>();
+            cache.PivotCacheDefinition = new DocumentFormat.OpenXml.Spreadsheet.PivotCacheDefinition(
+                new DocumentFormat.OpenXml.Spreadsheet.CacheSource(
+                    new DocumentFormat.OpenXml.Spreadsheet.WorksheetSource { Sheet = "Secret", Reference = "A1" })
+                { Type = DocumentFormat.OpenXml.Spreadsheet.SourceValues.Worksheet });
+        });
+        var output = Path.Combine(_testDir, "pivot-out.xlsx");
+
+        var result = _handler.ExtractSheets(input, output, new[] { "Public" });
+
+        Assert.False(result.Success);
+        Assert.Contains("pivot", result.Message);
+        Assert.False(File.Exists(output));
+    }
 }

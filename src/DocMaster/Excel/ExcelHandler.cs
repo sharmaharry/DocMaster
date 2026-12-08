@@ -1,5 +1,6 @@
 using System.IO.Packaging;
 using System.Text;
+using System.Text.RegularExpressions;
 using System.Xml;
 using DocumentFormat.OpenXml;
 using DocumentFormat.OpenXml.Packaging;
@@ -408,6 +409,170 @@ public class ExcelHandler : IDocumentHandler, IPasswordRemover, IDocumentCreator
             .Cast<OpenXmlLeafTextElement>()
             .ToList();
         return TextReplacer.Replace(segments, find, replace);
+    }
+
+    /// <summary>
+    /// Copy the named sheets into a new workbook. Formulas that refer to a removed sheet will break.
+    /// </summary>
+    public DocumentResult ExtractSheets(string inputPath, string outputPath, IEnumerable<string> sheetNames)
+    {
+        var copied = false;
+        var invalid = PathGuard.Check(inputPath, outputPath);
+        if (invalid != null) return invalid;
+        if (Word.WordHandler.IsFileEncrypted(inputPath)) return DocumentResult.Fail("File is encrypted.");
+
+        var wanted = sheetNames?.ToHashSet() ?? new HashSet<string>();
+        if (wanted.Count == 0) return DocumentResult.Fail("Name at least one sheet.");
+
+        try
+        {
+            var existing = GetSheetNames(inputPath);
+            var unknown = wanted.Except(existing).ToList();
+            if (unknown.Count > 0)
+                return DocumentResult.Fail($"Sheet not found: {string.Join(", ", unknown)}");
+
+            var removedNames = existing.Except(wanted).ToList();
+            using (var source = SpreadsheetDocument.Open(inputPath, false))
+            {
+                // A pivot cache keeps its own copy of the source data
+                var leaks = removedNames.Count > 0 && source.WorkbookPart!.PivotTableCacheDefinitionParts.Any(p =>
+                {
+                    var sheet = p.PivotCacheDefinition?.CacheSource?.WorksheetSource?.Sheet?.Value;
+                    return sheet == null || removedNames.Contains(sheet);
+                });
+                if (leaks)
+                    return DocumentResult.Fail(
+                        "A pivot table cache may hold data from a removed sheet. Remove the pivot table first.");
+            }
+
+            File.Copy(inputPath, outputPath, true);
+            copied = true;
+            using var doc = SpreadsheetDocument.Open(outputPath, true);
+            var workbookPart = doc.WorkbookPart!;
+            var workbook = workbookPart.Workbook!;
+            var sheets = workbook.Sheets!.Elements<Sheet>().ToList();
+            var kept = sheets.Where(s => wanted.Contains(s.Name!.Value!)).ToList();
+
+            RemoveDefinedNames(workbook, sheets, kept, removedNames);
+
+            foreach (var sheet in sheets.Except(kept))
+            {
+                var part = workbookPart.GetPartById(sheet.Id!.Value!);
+                sheet.Remove();
+                workbookPart.DeletePart(part);
+            }
+
+            // The calculation chain lists cells by sheet; Excel rebuilds it when missing
+            if (workbookPart.CalculationChainPart != null)
+                workbookPart.DeletePart(workbookPart.CalculationChainPart);
+
+            SelectFirstVisibleSheet(workbookPart, kept);
+            PruneSharedStrings(workbookPart);
+
+            var broken = workbookPart.WorksheetParts
+                .SelectMany(p => p.Worksheet!.Descendants<CellFormula>())
+                .Count(f => removedNames.Any(name => RefersToSheet(f.Text, name)));
+
+            workbook.Save();
+            var message = $"Extracted {kept.Count} sheet(s).";
+            if (broken > 0)
+                message += $" {broken} formula(s) refer to removed sheets and will break.";
+            return DocumentResult.Ok(message, outputPath);
+        }
+        catch (Exception ex)
+        {
+            // Only delete what this call created, never a file that was already there
+            if (copied && File.Exists(outputPath)) File.Delete(outputPath);
+            return DocumentResult.Fail($"Failed to extract sheets: {ex.Message}");
+        }
+    }
+
+    private static bool RefersToSheet(string formula, string sheet) =>
+        formula.Contains($"'{sheet.Replace("'", "''")}'!", StringComparison.OrdinalIgnoreCase)
+        || Regex.IsMatch(formula, $@"(?<![\w'.]){Regex.Escape(sheet)}!", RegexOptions.IgnoreCase);
+
+    private static void RemoveDefinedNames(Workbook workbook, List<Sheet> sheets, List<Sheet> kept,
+        List<string> removedNames)
+    {
+        if (workbook.DefinedNames == null) return;
+
+        foreach (var name in workbook.DefinedNames.Elements<DefinedName>().ToList())
+        {
+            // A sheet-level name identifies its sheet by position
+            if (name.LocalSheetId?.Value is { } position)
+            {
+                var index = kept.IndexOf(sheets[(int)position]);
+                if (index < 0)
+                {
+                    name.Remove();
+                    continue;
+                }
+
+                name.LocalSheetId = (uint)index;
+            }
+
+            if (removedNames.Any(removed => RefersToSheet(name.Text, removed)))
+                name.Remove();
+        }
+
+        if (!workbook.DefinedNames.HasChildren) workbook.DefinedNames.Remove();
+    }
+
+    private static void SelectFirstVisibleSheet(WorkbookPart workbookPart, List<Sheet> kept)
+    {
+        var active = kept.FindIndex(s => s.State == null || s.State.Value == SheetStateValues.Visible);
+        if (active < 0)
+        {
+            // A workbook must show at least one sheet
+            kept[0].State = null;
+            active = 0;
+        }
+
+        foreach (var view in workbookPart.Workbook!.BookViews?.Elements<WorkbookView>()
+                     ?? Enumerable.Empty<WorkbookView>())
+        {
+            view.ActiveTab = (uint)active;
+            view.FirstSheet = null;
+        }
+
+        for (var i = 0; i < kept.Count; i++)
+        {
+            if (workbookPart.GetPartById(kept[i].Id!.Value!) is not WorksheetPart part) continue;
+            foreach (var view in part.Worksheet!.Descendants<SheetView>())
+                view.TabSelected = i == active ? true : null;
+        }
+    }
+
+    private static void PruneSharedStrings(WorkbookPart workbookPart)
+    {
+        var table = workbookPart.SharedStringTablePart?.SharedStringTable;
+        if (table == null) return;
+
+        var items = table.Elements<SharedStringItem>().ToList();
+        var used = new List<SharedStringItem>();
+        var newIndex = new Dictionary<int, int>();
+        var cells = workbookPart.WorksheetParts
+            .SelectMany(p => p.Worksheet!.Descendants<Cell>())
+            .Where(c => c.DataType?.Value == CellValues.SharedString);
+
+        foreach (var cell in cells)
+        {
+            if (!int.TryParse(cell.CellValue?.Text, out var old) || old < 0 || old >= items.Count) continue;
+            if (!newIndex.TryGetValue(old, out var index))
+            {
+                index = used.Count;
+                newIndex[old] = index;
+                used.Add(items[old]);
+            }
+
+            cell.CellValue = new CellValue(index.ToString());
+        }
+
+        table.RemoveAllChildren<SharedStringItem>();
+        table.Append(used);
+        table.Count = null;
+        table.UniqueCount = null;
+        table.Save();
     }
 
     /// <summary>
