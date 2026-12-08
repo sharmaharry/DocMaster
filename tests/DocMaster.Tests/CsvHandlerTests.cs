@@ -214,4 +214,32 @@ public class CsvHandlerTests : IDisposable
         Assert.False(result.Success);
         Assert.Equal("a,b\n", File.ReadAllText(input));
     }
+
+    [Fact]
+    public void FindAndReplace_NonUtf8Input_FailsWithoutWritingOutput()
+    {
+        var input = Path.Combine(_testDir, "ansi.csv");
+        var output = Path.Combine(_testDir, "ansi-out.csv");
+        // "Jose,Z\u00fcrich" as saved in the Windows-1252 code page
+        File.WriteAllBytes(input, System.Text.Encoding.Latin1.GetBytes("Jose,Z\u00fcrich\r\n"));
+
+        var result = _handler.FindAndReplace(input, output, "Jose", "Joe");
+
+        Assert.False(result.Success);
+        Assert.Contains("UTF-8", result.Message);
+        Assert.False(File.Exists(output));
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData(null)]
+    public void FindAndReplace_MissingOutputPath_ReturnsFailure(string? output)
+    {
+        var input = Path.Combine(_testDir, "in.csv");
+        File.WriteAllText(input, "a\n");
+
+        var result = _handler.FindAndReplace(input, output!, "a", "b");
+
+        Assert.False(result.Success);
+    }
 }

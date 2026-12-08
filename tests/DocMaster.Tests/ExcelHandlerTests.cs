@@ -204,4 +204,45 @@ public class ExcelHandlerTests : IDisposable
 
         Assert.False(result.Success);
     }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void FindAndReplace_LeavesTableHeadersUnchanged(bool sharedStrings)
+    {
+        var input = Path.Combine(_testDir, "table.xlsx");
+        var output = Path.Combine(_testDir, "table-out.xlsx");
+        _handler.CreateFromData(input, new() { new() { "Old Name" }, new() { "Old Name" } });
+        using (var doc = DocumentFormat.OpenXml.Packaging.SpreadsheetDocument.Open(input, true))
+        {
+            var sheetPart = doc.WorkbookPart!.WorksheetParts.First();
+            var tablePart = sheetPart.AddNewPart<DocumentFormat.OpenXml.Packaging.TableDefinitionPart>();
+            tablePart.Table = new DocumentFormat.OpenXml.Spreadsheet.Table(
+                new DocumentFormat.OpenXml.Spreadsheet.TableColumns(
+                    new DocumentFormat.OpenXml.Spreadsheet.TableColumn { Id = 1, Name = "Old Name" }) { Count = 1 })
+            { Id = 1, Name = "Table1", DisplayName = "Table1", Reference = "A1:A2" };
+            sheetPart.Worksheet!.AppendChild(new DocumentFormat.OpenXml.Spreadsheet.TableParts(
+                new DocumentFormat.OpenXml.Spreadsheet.TablePart { Id = sheetPart.GetIdOfPart(tablePart) }) { Count = 1 });
+
+            if (sharedStrings)
+            {
+                // Header and data cell point at the same shared string, as Excel saves them
+                var strings = doc.WorkbookPart.AddNewPart<DocumentFormat.OpenXml.Packaging.SharedStringTablePart>();
+                strings.SharedStringTable = new DocumentFormat.OpenXml.Spreadsheet.SharedStringTable(
+                    new DocumentFormat.OpenXml.Spreadsheet.SharedStringItem(
+                        new DocumentFormat.OpenXml.Spreadsheet.Text("Old Name")));
+                foreach (var cell in sheetPart.Worksheet.Descendants<DocumentFormat.OpenXml.Spreadsheet.Cell>())
+                {
+                    cell.DataType = DocumentFormat.OpenXml.Spreadsheet.CellValues.SharedString;
+                    cell.CellValue = new DocumentFormat.OpenXml.Spreadsheet.CellValue("0");
+                }
+            }
+        }
+
+        var result = _handler.FindAndReplace(input, output, "Old", "New");
+
+        Assert.Equal("Replaced 1 occurrence(s) of 'Old'. Skipped 1 table header cell(s).", result.Message);
+        Assert.Equal("Old Name", _handler.GetCellValue(output, "Sheet1", "A1"));
+        Assert.Equal("New Name", _handler.GetCellValue(output, "Sheet1", "A2"));
+    }
 }

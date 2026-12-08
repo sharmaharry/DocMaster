@@ -267,7 +267,7 @@ public class ExcelHandler : IDocumentHandler, IPasswordRemover, IDocumentCreator
     }
 
     /// <summary>
-    /// Replace text in text cells. Formulas, numbers and dates are not searched.
+    /// Replace text in text cells. Formulas, numbers, dates and table header cells are not changed.
     /// </summary>
     public DocumentResult FindAndReplace(string inputPath, string outputPath, string find, string replace)
     {
@@ -284,9 +284,14 @@ public class ExcelHandler : IDocumentHandler, IPasswordRemover, IDocumentCreator
 
             // Shared strings are edited once each; remember the matches to count them per cell
             var table = workbookPart.SharedStringTablePart?.SharedStringTable;
+            var headerCells = workbookPart.WorksheetParts.SelectMany(TableHeaderCells).ToHashSet();
+            var originals = table?.Elements<SharedStringItem>()
+                .Select(item => (SharedStringItem)item.CloneNode(true))
+                .ToList() ?? new List<SharedStringItem>();
             var sharedCounts = table?.Elements<SharedStringItem>()
                 .Select(item => ReplaceInStringItem(item, find, replace))
                 .ToList() ?? new List<int>();
+            var skipped = 0;
 
             var count = 0;
             var hasFormulas = false;
@@ -301,7 +306,26 @@ public class ExcelHandler : IDocumentHandler, IPasswordRemover, IDocumentCreator
                     }
 
                     var type = cell.DataType?.Value;
-                    if (type == CellValues.SharedString)
+                    if (headerCells.Contains(cell))
+                    {
+                        if (type == CellValues.SharedString)
+                        {
+                            if (int.TryParse(cell.CellValue?.Text, out var shared)
+                                && shared < sharedCounts.Count && sharedCounts[shared] > 0)
+                            {
+                                // Point the header at an unchanged copy of its text
+                                table!.AppendChild(originals[shared].CloneNode(true));
+                                cell.CellValue = new CellValue(
+                                    (table.Elements<SharedStringItem>().Count() - 1).ToString());
+                                skipped++;
+                            }
+                        }
+                        else if (cell.InnerText.Contains(find, StringComparison.Ordinal))
+                        {
+                            skipped++;
+                        }
+                    }
+                    else if (type == CellValues.SharedString)
                     {
                         if (int.TryParse(cell.CellValue?.Text, out var index) && index < sharedCounts.Count)
                             count += sharedCounts[index];
@@ -319,6 +343,8 @@ public class ExcelHandler : IDocumentHandler, IPasswordRemover, IDocumentCreator
                 sheetPart.Worksheet.Save();
             }
 
+            if (table?.UniqueCount != null)
+                table.UniqueCount = (uint)table.Elements<SharedStringItem>().Count();
             table?.Save();
 
             if (count > 0 && hasFormulas)
@@ -329,12 +355,44 @@ public class ExcelHandler : IDocumentHandler, IPasswordRemover, IDocumentCreator
                 workbook.Save();
             }
 
-            return TextReplacer.Success(count, find, outputPath);
+            var result = TextReplacer.Success(count, find, outputPath);
+            if (skipped > 0)
+                result.Message += $" Skipped {skipped} table header cell(s).";
+            return result;
         }
         catch (Exception ex)
         {
             return DocumentResult.Fail($"Find and replace failed: {ex.Message}");
         }
+    }
+
+    private static IEnumerable<Cell> TableHeaderCells(WorksheetPart sheetPart)
+    {
+        foreach (var tablePart in sheetPart.TableDefinitionParts)
+        {
+            var definition = tablePart.Table;
+            var headerRows = definition?.HeaderRowCount?.Value ?? 1;
+            if (definition?.Reference?.Value is not { } range || headerRows == 0) continue;
+
+            var corners = range.Split(':');
+            var (firstColumn, firstRow) = ParseCellReference(corners[0]);
+            var (lastColumn, _) = ParseCellReference(corners[^1]);
+
+            foreach (var cell in sheetPart.Worksheet!.Descendants<Cell>())
+            {
+                if (cell.CellReference?.Value is not { } reference) continue;
+                var (column, row) = ParseCellReference(reference);
+                if (column >= firstColumn && column <= lastColumn && row >= firstRow && row < firstRow + headerRows)
+                    yield return cell;
+            }
+        }
+    }
+
+    private static (int Column, uint Row) ParseCellReference(string reference)
+    {
+        var letters = reference.TakeWhile(char.IsLetter).ToList();
+        var column = letters.Aggregate(0, (total, c) => total * 26 + (char.ToUpperInvariant(c) - 'A' + 1));
+        return (column, uint.Parse(reference[letters.Count..]));
     }
 
     private static int ReplaceInStringItem(OpenXmlElement item, string find, string replace)

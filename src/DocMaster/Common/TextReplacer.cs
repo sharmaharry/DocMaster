@@ -14,11 +14,21 @@ internal static class TextReplacer
         if (string.IsNullOrEmpty(find))
             return DocumentResult.Fail("The text to find cannot be empty.");
 
+        if (string.IsNullOrWhiteSpace(inputPath) || string.IsNullOrWhiteSpace(outputPath))
+            return DocumentResult.Fail("Both an input and an output path are required.");
+
         var comparison = OperatingSystem.IsWindows()
             ? StringComparison.OrdinalIgnoreCase
             : StringComparison.Ordinal;
-        if (string.Equals(Path.GetFullPath(inputPath), Path.GetFullPath(outputPath), comparison))
-            return DocumentResult.Fail("The output path must differ from the input path.");
+        try
+        {
+            if (string.Equals(Path.GetFullPath(inputPath), Path.GetFullPath(outputPath), comparison))
+                return DocumentResult.Fail("The output path must differ from the input path.");
+        }
+        catch (Exception ex)
+        {
+            return DocumentResult.Fail($"Invalid path: {ex.Message}");
+        }
 
         return null;
     }

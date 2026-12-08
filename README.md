@@ -24,7 +24,8 @@ DocMaster provides a unified, clean API for reading, creating, manipulating, and
 | Directory scanning | Yes | Yes | Yes | Yes | Yes |
 
 ¹ Office files that need a password to open cannot be decrypted.  
-² PDF protection removal needs the owner password.
+² PDF protection removal needs the owner password.  
+Find \& Replace leaves Excel table header cells unchanged, and CSV/TSV files must be UTF-8 or UTF-16.
 
 ---
 

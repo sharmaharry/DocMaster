@@ -228,4 +228,33 @@ public class WordHandlerTests : IDisposable
         Assert.False(result.Success);
         Assert.False(File.Exists(output));
     }
+
+    [Fact]
+    public void FindAndReplace_TextBoxStoredTwice_CountsOnceAndUpdatesBoth()
+    {
+        // Word saves a text box twice: the modern shape and a fallback for older readers
+        static DocumentFormat.OpenXml.Wordprocessing.TextBoxContent Box() =>
+            new(new DocumentFormat.OpenXml.Wordprocessing.Paragraph(Run("Acme")));
+        var shape = new DocumentFormat.OpenXml.Office2010.Word.DrawingShape.WordprocessingShape(
+            new DocumentFormat.OpenXml.Office2010.Word.DrawingShape.TextBoxInfo2(Box()));
+        var drawing = new DocumentFormat.OpenXml.Wordprocessing.Drawing(
+            new DocumentFormat.OpenXml.Drawing.Wordprocessing.Inline(
+                new DocumentFormat.OpenXml.Drawing.Graphic(
+                    new DocumentFormat.OpenXml.Drawing.GraphicData(shape)
+                    {
+                        Uri = "http://schemas.microsoft.com/office/word/2010/wordprocessingShape"
+                    })));
+        var picture = new DocumentFormat.OpenXml.Wordprocessing.Picture(
+            new DocumentFormat.OpenXml.Vml.Shape(new DocumentFormat.OpenXml.Vml.TextBox(Box())));
+        var content = new DocumentFormat.OpenXml.AlternateContent(
+            new DocumentFormat.OpenXml.AlternateContentChoice(drawing) { Requires = "wps" },
+            new DocumentFormat.OpenXml.AlternateContentFallback(picture));
+        var input = CreateDocx("box.docx", new DocumentFormat.OpenXml.Wordprocessing.Run(content));
+        var output = Path.Combine(_testDir, "box-out.docx");
+
+        var result = _handler.FindAndReplace(input, output, "Acme", "Zenith");
+
+        Assert.Equal("Replaced 1 occurrence(s) of 'Acme'.", result.Message);
+        Assert.Equal("ZenithZenith", BodyText(output));
+    }
 }

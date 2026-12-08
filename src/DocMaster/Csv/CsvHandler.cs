@@ -267,9 +267,11 @@ public class CsvHandler : IDocumentHandler, IDocumentCreator
                 : DetectDelimiter(inputPath);
 
             Encoding encoding;
-            using (var reader = new StreamReader(inputPath, new UTF8Encoding(false), true))
+            // Decode strictly: other encodings would silently turn accented characters into U+FFFD
+            var strictUtf8 = new UTF8Encoding(false, throwOnInvalidBytes: true);
+            using (var reader = new StreamReader(inputPath, strictUtf8, true))
             {
-                reader.Peek();
+                reader.ReadToEnd();
                 encoding = reader.CurrentEncoding;
             }
 
@@ -287,6 +289,10 @@ public class CsvHandler : IDocumentHandler, IDocumentCreator
 
             File.WriteAllText(outputPath, output.ToString(), encoding);
             return TextReplacer.Success(count, find, outputPath);
+        }
+        catch (DecoderFallbackException)
+        {
+            return DocumentResult.Fail("The file is not UTF-8 or UTF-16 text. Save it as UTF-8 and try again.");
         }
         catch (Exception ex)
         {

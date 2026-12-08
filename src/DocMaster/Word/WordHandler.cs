@@ -274,8 +274,12 @@ public class WordHandler : IDocumentHandler, IPasswordRemover, IDocumentCreator
                 // A text box nests paragraphs, so take only this paragraph's own content
                 var content = paragraph.Descendants()
                     .Where(e => e.Ancestors<Paragraph>().First() == paragraph);
-                count += TextReplacer.ReplaceInParagraph(
+                var replaced = TextReplacer.ReplaceInParagraph(
                     content, e => e is Text, e => e is TabChar or Break or CarriageReturn, find, replace);
+
+                // Fallback content duplicates a text box for older readers, so it is not counted
+                if (!paragraph.Ancestors<AlternateContentFallback>().Any())
+                    count += replaced;
             }
 
             doc.MainDocumentPart!.Document!.Save();
