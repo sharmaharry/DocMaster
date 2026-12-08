@@ -19,7 +19,7 @@ Created by **Heera Sharma**.
 | Remove edit restrictions | Yes | Yes | Yes | N/A | N/A |
 | Find & Replace | Yes | Yes | Yes | Yes | — |
 | Merge documents | Yes | — | — | — | Yes |
-| Extract pages | — | — | — | — | Yes |
+| Extract pages | — | By sheet | By slide | By row range | Yes |
 | Read cell/sheet data | — | Yes | — | Yes | — |
 | Convert formats | — | XLSX to CSV | — | CSV to XLSX | — |
 | Batch operations | Protection removal | Protection removal | Protection removal | — | Protection removal |
@@ -122,6 +122,7 @@ List<string> sheets = engine.Excel.GetSheetNames("file.xlsx");
 
 // Text cells only: formulas, numbers, dates and table headers are not changed
 engine.Excel.FindAndReplace("in.xlsx", "out.xlsx", "old text", "new text");
+engine.Excel.ExtractSheets("book.xlsx", "summary.xlsx", new[] { "Summary" });
 ```
 
 #### PowerPoint (PPTX)
@@ -138,6 +139,7 @@ string slideText = engine.PowerPoint.GetSlideText("deck.pptx", 1);
 
 // Slides and speaker notes
 engine.PowerPoint.FindAndReplace("in.pptx", "out.pptx", "old text", "new text");
+engine.PowerPoint.ExtractSlides("deck.pptx", "part.pptx", startSlide: 2, endSlide: 4);
 ```
 
 #### PDF
@@ -185,6 +187,7 @@ engine.Csv.ConvertDelimiter("file.csv", "file.tsv", ",", "\t");
 
 // Every field, including the header. The file must be UTF-8 or UTF-16
 engine.Csv.FindAndReplace("in.csv", "out.csv", "old text", "new text");
+engine.Csv.ExtractRows("people.csv", "first100.csv", startRow: 1, endRow: 100);
 ```
 
 Find and replace is case-sensitive, works the same way for Word, and never changes the input file: the output path must be different.

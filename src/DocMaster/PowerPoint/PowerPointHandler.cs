@@ -239,6 +239,90 @@ public class PowerPointHandler : IDocumentHandler, IPasswordRemover, IDocumentCr
     }
 
     /// <summary>
+    /// Copy a range of slides (1-based, inclusive) into a new presentation
+    /// </summary>
+    public DocumentResult ExtractSlides(string inputPath, string outputPath, int startSlide, int endSlide)
+    {
+        var copied = false;
+        var invalid = PathGuard.Check(inputPath, outputPath);
+        if (invalid != null) return invalid;
+        if (Word.WordHandler.IsFileEncrypted(inputPath)) return DocumentResult.Fail("File is encrypted.");
+
+        try
+        {
+            var total = GetSlideCount(inputPath);
+            if (startSlide < 1 || endSlide < startSlide || endSlide > total)
+                return DocumentResult.Fail(
+                    $"Invalid slide range {startSlide}-{endSlide}. Presentation has {total} slides.");
+
+            File.Copy(inputPath, outputPath, true);
+            copied = true;
+            using var doc = PresentationDocument.Open(outputPath, true);
+            var presentationPart = doc.PresentationPart!;
+            var presentation = presentationPart.Presentation!;
+
+            var removed = presentation.SlideIdList!.Elements<SlideId>()
+                .Where((_, i) => i < startSlide - 1 || i >= endSlide)
+                .ToList();
+            var removedParts = removed
+                .Select(id => (OpenXmlPart)presentationPart.GetPartById(id.RelationshipId!))
+                .ToHashSet();
+            var removedIds = removed.Select(id => id.Id!.Value).ToHashSet();
+            var removedRelationships = removed.Select(id => id.RelationshipId!.Value!).ToHashSet();
+
+            // Links between slides would otherwise keep a removed slide inside the file
+            foreach (var slidePart in presentationPart.SlideParts.ToList())
+            {
+                foreach (var link in slidePart.Parts.Where(p => removedParts.Contains(p.OpenXmlPart)).ToList())
+                {
+                    var clicks = slidePart.Slide!.Descendants<Drawing.HyperlinkOnClick>()
+                        .Where(h => h.Id?.Value == link.RelationshipId).ToList();
+                    clicks.ForEach(h => h.Remove());
+                    var hovers = slidePart.Slide.Descendants<Drawing.HyperlinkOnHover>()
+                        .Where(h => h.Id?.Value == link.RelationshipId).ToList();
+                    hovers.ForEach(h => h.Remove());
+                    slidePart.DeletePart(link.RelationshipId);
+                }
+            }
+
+            foreach (var entry in presentation.Descendants<SlideListEntry>().ToList())
+            {
+                if (removedRelationships.Contains(entry.Id!.Value!)) entry.Remove();
+            }
+
+            foreach (var show in presentation.Descendants<CustomShow>().ToList())
+            {
+                if (!show.Descendants<SlideListEntry>().Any()) show.Remove();
+            }
+
+            if (presentation.CustomShowList is { HasChildren: false } emptyList) emptyList.Remove();
+
+            foreach (var entry in presentation
+                         .Descendants<DocumentFormat.OpenXml.Office2010.PowerPoint.SectionSlideIdListEntry>()
+                         .ToList())
+            {
+                if (removedIds.Contains(entry.Id!.Value)) entry.Remove();
+            }
+
+            foreach (var slideId in removed)
+            {
+                var part = presentationPart.GetPartById(slideId.RelationshipId!);
+                slideId.Remove();
+                presentationPart.DeletePart(part);
+            }
+
+            presentation.Save();
+            return DocumentResult.Ok($"Extracted slides {startSlide}-{endSlide}.", outputPath);
+        }
+        catch (Exception ex)
+        {
+            // Only delete what this call created, never a file that was already there
+            if (copied && File.Exists(outputPath)) File.Delete(outputPath);
+            return DocumentResult.Fail($"Failed to extract slides: {ex.Message}");
+        }
+    }
+
+    /// <summary>
     /// Check if the presentation has protection
     /// </summary>
     public bool IsProtected(string filePath)

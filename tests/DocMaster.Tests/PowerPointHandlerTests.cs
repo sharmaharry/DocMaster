@@ -179,4 +179,124 @@ public class PowerPointHandlerTests : IDisposable
 
         Assert.False(result.Success);
     }
+
+    private string CreateFourSlides(string name,
+        Action<DocumentFormat.OpenXml.Packaging.PresentationPart,
+            List<DocumentFormat.OpenXml.Packaging.SlidePart>>? customize = null)
+    {
+        var path = Path.Combine(_testDir, name);
+        _handler.CreateWithSlides(path, new() { ("One", "a"), ("Two", "b"), ("Three", "c"), ("Four", "d") });
+        using var doc = DocumentFormat.OpenXml.Packaging.PresentationDocument.Open(path, true);
+        var presentationPart = doc.PresentationPart!;
+        var slides = presentationPart.Presentation!.SlideIdList!
+            .Elements<DocumentFormat.OpenXml.Presentation.SlideId>()
+            .Select(id => (DocumentFormat.OpenXml.Packaging.SlidePart)presentationPart.GetPartById(id.RelationshipId!))
+            .ToList();
+        customize?.Invoke(presentationPart, slides);
+        return path;
+    }
+
+    private static void LinkSlide(DocumentFormat.OpenXml.Packaging.SlidePart from,
+        DocumentFormat.OpenXml.Packaging.SlidePart to)
+    {
+        from.AddPart(to);
+        from.Slide!.Descendants<DocumentFormat.OpenXml.Drawing.RunProperties>().First().Append(
+            new DocumentFormat.OpenXml.Drawing.HyperlinkOnClick
+            {
+                Id = from.GetIdOfPart(to), Action = "ppaction://hlinksldjump"
+            });
+    }
+
+    private static int SlideFileCount(string path)
+    {
+        using var zip = System.IO.Compression.ZipFile.OpenRead(path);
+        return zip.Entries.Count(e => System.Text.RegularExpressions.Regex.IsMatch(
+            e.FullName, @"slides/slide\d*\.xml$"));
+    }
+
+    [Fact]
+    public void ExtractSlides_KeepsTheRange()
+    {
+        var input = CreateFourSlides("four.pptx");
+        var output = Path.Combine(_testDir, "middle.pptx");
+
+        var result = _handler.ExtractSlides(input, output, 2, 3);
+
+        Assert.True(result.Success, result.Message);
+        Assert.Equal(2, _handler.GetSlideCount(output));
+        Assert.Contains("Two", _handler.GetSlideText(output, 1));
+        Assert.Contains("Three", _handler.GetSlideText(output, 2));
+        Assert.Equal(4, _handler.GetSlideCount(input));
+    }
+
+    [Fact]
+    public void ExtractSlides_RemovedSlidesLeaveNoFiles_EvenWhenLinked()
+    {
+        // Kept slide 1 links to removed slide 3; removed slides 3 and 4 link to each other
+        var input = CreateFourSlides("linked.pptx", (_, s) =>
+        {
+            LinkSlide(s[0], s[2]);
+            LinkSlide(s[2], s[3]);
+            LinkSlide(s[3], s[2]);
+        });
+        var output = Path.Combine(_testDir, "linked-out.pptx");
+
+        var result = _handler.ExtractSlides(input, output, 1, 2);
+
+        Assert.True(result.Success, result.Message);
+        Assert.Equal(2, SlideFileCount(output));
+        using var doc = DocumentFormat.OpenXml.Packaging.PresentationDocument.Open(output, false);
+        Assert.Empty(doc.PresentationPart!.SlideParts
+            .SelectMany(p => p.Slide!.Descendants<DocumentFormat.OpenXml.Drawing.HyperlinkOnClick>()));
+    }
+
+    [Fact]
+    public void ExtractSlides_UpdatesSectionsAndCustomShows()
+    {
+        var input = CreateFourSlides("sections.pptx", (presentationPart, slides) =>
+        {
+            var presentation = presentationPart.Presentation!;
+            presentation.CustomShowList = new DocumentFormat.OpenXml.Presentation.CustomShowList(
+                new DocumentFormat.OpenXml.Presentation.CustomShow(
+                    new DocumentFormat.OpenXml.Presentation.SlideList(
+                        new DocumentFormat.OpenXml.Presentation.SlideListEntry
+                        {
+                            Id = presentationPart.GetIdOfPart(slides[3])
+                        })) { Name = "Short", Id = 0 });
+            presentation.Append(new DocumentFormat.OpenXml.Presentation.PresentationExtensionList(
+                new DocumentFormat.OpenXml.Presentation.PresentationExtension(
+                    new DocumentFormat.OpenXml.Office2010.PowerPoint.SectionList(
+                        new DocumentFormat.OpenXml.Office2010.PowerPoint.Section(
+                            new DocumentFormat.OpenXml.Office2010.PowerPoint.SectionSlideIdList(
+                                new DocumentFormat.OpenXml.Office2010.PowerPoint.SectionSlideIdListEntry { Id = 256 },
+                                new DocumentFormat.OpenXml.Office2010.PowerPoint.SectionSlideIdListEntry { Id = 259 }))
+                        { Name = "All", Id = "{00000000-0000-0000-0000-000000000001}" }))
+                { Uri = "{521415D9-36F7-43E2-AB2F-B90AF26B5E84}" }));
+        });
+        var output = Path.Combine(_testDir, "sections-out.pptx");
+
+        var result = _handler.ExtractSlides(input, output, 1, 1);
+
+        Assert.True(result.Success, result.Message);
+        using var doc = DocumentFormat.OpenXml.Packaging.PresentationDocument.Open(output, false);
+        var saved = doc.PresentationPart!.Presentation!;
+        Assert.Null(saved.CustomShowList);
+        var entry = saved.Descendants<DocumentFormat.OpenXml.Office2010.PowerPoint.SectionSlideIdListEntry>().Single();
+        Assert.Equal(256u, entry.Id!.Value);
+    }
+
+    [Theory]
+    [InlineData(0, 1)]
+    [InlineData(3, 2)]
+    [InlineData(1, 5)]
+    public void ExtractSlides_InvalidRange_Fails(int start, int end)
+    {
+        var input = CreateFourSlides("range.pptx");
+        var output = Path.Combine(_testDir, "range-out.pptx");
+
+        var result = _handler.ExtractSlides(input, output, start, end);
+
+        Assert.False(result.Success);
+        Assert.False(File.Exists(output));
+    }
 }
