@@ -242,4 +242,76 @@ public class CsvHandlerTests : IDisposable
 
         Assert.False(result.Success);
     }
+
+    private string WriteCsv(string name, string content)
+    {
+        var path = Path.Combine(_testDir, name);
+        File.WriteAllText(path, content);
+        return path;
+    }
+
+    [Fact]
+    public void ExtractRows_KeepsHeaderByDefault()
+    {
+        var input = WriteCsv("rows.csv", "id,note\n1,\"two\nlines\"\n2,b\n3,c\n");
+        var output = Path.Combine(_testDir, "rows-out.csv");
+
+        var result = _handler.ExtractRows(input, output, 1, 2);
+
+        Assert.True(result.Success, result.Message);
+        var grid = _handler.ReadAsGrid(output, ",");
+        Assert.Equal(3, grid.Count);
+        Assert.Equal(new[] { "id", "note" }, grid[0]);
+        Assert.Equal(new[] { "1", "two\nlines" }, grid[1]);
+        Assert.Equal(new[] { "2", "b" }, grid[2]);
+    }
+
+    [Fact]
+    public void ExtractRows_CanLeaveOutHeader()
+    {
+        var input = WriteCsv("nohead.tsv", "id\tnote\n1\ta\n2\tb\n");
+        var output = Path.Combine(_testDir, "nohead-out.tsv");
+
+        _handler.ExtractRows(input, output, 2, 2, keepHeader: false);
+
+        Assert.Equal("2\tb", File.ReadAllText(output).TrimEnd());
+    }
+
+    [Theory]
+    [InlineData(0, 1)]
+    [InlineData(2, 1)]
+    [InlineData(1, 3)]
+    public void ExtractRows_InvalidRange_Fails(int start, int end)
+    {
+        var input = WriteCsv("range.csv", "id\n1\n2\n");
+        var output = Path.Combine(_testDir, "range-out.csv");
+
+        var result = _handler.ExtractRows(input, output, start, end);
+
+        Assert.False(result.Success);
+        Assert.False(File.Exists(output));
+    }
+
+    [Fact]
+    public void ExtractRows_NonUtf8Input_Fails()
+    {
+        var input = Path.Combine(_testDir, "ansi-rows.csv");
+        File.WriteAllBytes(input, System.Text.Encoding.Latin1.GetBytes("city\nZürich\n"));
+
+        var result = _handler.ExtractRows(input, Path.Combine(_testDir, "ansi-rows-out.csv"), 1, 1);
+
+        Assert.False(result.Success);
+        Assert.Contains("UTF-8", result.Message);
+    }
+
+    [Fact]
+    public void ExtractRows_OutputSameAsInput_Fails()
+    {
+        var input = WriteCsv("same-rows.csv", "id\n1\n");
+
+        var result = _handler.ExtractRows(input, input, 1, 1);
+
+        Assert.False(result.Success);
+        Assert.Equal("id\n1\n", File.ReadAllText(input));
+    }
 }

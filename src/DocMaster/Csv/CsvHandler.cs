@@ -262,18 +262,8 @@ public class CsvHandler : IDocumentHandler, IDocumentCreator
 
         try
         {
-            var delimiter = Path.GetExtension(inputPath).Equals(".tsv", StringComparison.OrdinalIgnoreCase)
-                ? "\t"
-                : DetectDelimiter(inputPath);
-
-            Encoding encoding;
-            // Decode strictly: other encodings would silently turn accented characters into U+FFFD
-            var strictUtf8 = new UTF8Encoding(false, throwOnInvalidBytes: true);
-            using (var reader = new StreamReader(inputPath, strictUtf8, true))
-            {
-                reader.ReadToEnd();
-                encoding = reader.CurrentEncoding;
-            }
+            var delimiter = DelimiterFor(inputPath);
+            var encoding = ReadEncoding(inputPath);
 
             var count = 0;
             var output = new StringBuilder();
@@ -298,6 +288,58 @@ public class CsvHandler : IDocumentHandler, IDocumentCreator
         {
             return DocumentResult.Fail($"Find and replace failed: {ex.Message}");
         }
+    }
+
+    /// <summary>
+    /// Copy a range of data rows (1-based, not counting the header) into a new file
+    /// </summary>
+    public DocumentResult ExtractRows(string inputPath, string outputPath, int startRow, int endRow,
+        bool keepHeader = true)
+    {
+        var invalid = PathGuard.Check(inputPath, outputPath);
+        if (invalid != null) return invalid;
+
+        try
+        {
+            var delimiter = DelimiterFor(inputPath);
+            var encoding = ReadEncoding(inputPath);
+            var grid = ReadAsGrid(inputPath, delimiter);
+            var dataRows = Math.Max(0, grid.Count - 1);
+            if (startRow < 1 || endRow < startRow || endRow > dataRows)
+                return DocumentResult.Fail(
+                    $"Invalid row range {startRow}-{endRow}. File has {dataRows} data rows.");
+
+            // grid[0] is the header, so data row n is grid[n]
+            var rows = grid.Skip(startRow).Take(endRow - startRow + 1);
+            if (keepHeader) rows = rows.Prepend(grid[0]);
+
+            var output = new StringBuilder();
+            foreach (var row in rows)
+                output.AppendLine(string.Join(delimiter, row.Select(f => EscapeField(f, delimiter))));
+
+            File.WriteAllText(outputPath, output.ToString(), encoding);
+            return DocumentResult.Ok($"Extracted rows {startRow}-{endRow}.", outputPath);
+        }
+        catch (DecoderFallbackException)
+        {
+            return DocumentResult.Fail("The file is not UTF-8 or UTF-16 text. Save it as UTF-8 and try again.");
+        }
+        catch (Exception ex)
+        {
+            return DocumentResult.Fail($"Failed to extract rows: {ex.Message}");
+        }
+    }
+
+    private string DelimiterFor(string path) =>
+        Path.GetExtension(path).Equals(".tsv", StringComparison.OrdinalIgnoreCase) ? "\t" : DetectDelimiter(path);
+
+    private static Encoding ReadEncoding(string path)
+    {
+        // Decode strictly: other encodings would silently turn accented characters into U+FFFD
+        var strictUtf8 = new UTF8Encoding(false, throwOnInvalidBytes: true);
+        using var reader = new StreamReader(path, strictUtf8, true);
+        reader.ReadToEnd();
+        return reader.CurrentEncoding;
     }
 
     /// <summary>
