@@ -13,15 +13,18 @@ DocMaster provides a unified, clean API for reading, creating, manipulating, and
 | Create documents | Yes | Yes | Yes | Yes | Yes |
 | Extract text | Yes | Yes | Yes | Yes | Yes |
 | Read metadata | Yes | Yes | Yes | Yes | Yes |
-| Remove passwords | Yes | Yes | Yes | N/A | Yes |
+| Remove passwords | Edit restrictions only¹ | Edit restrictions only¹ | Edit restrictions only¹ | N/A | Yes² |
 | Remove edit restrictions | Yes | Yes | Yes | N/A | N/A |
-| Find & Replace | Yes | — | — | — | — |
+| Find & Replace | Yes | Yes | Yes | Yes | — |
 | Merge documents | Yes | — | — | — | Yes |
 | Extract pages | — | — | — | — | Yes |
 | Read cell/sheet data | — | Yes | — | Yes | — |
 | Convert formats | — | XLSX to CSV | — | CSV to XLSX | — |
-| Batch operations | Yes | Yes | Yes | Yes | Yes |
+| Batch operations | Protection removal | Protection removal | Protection removal | — | Protection removal |
 | Directory scanning | Yes | Yes | Yes | Yes | Yes |
+
+¹ Office files that need a password to open cannot be decrypted.  
+² PDF protection removal needs the owner password.
 
 ---
 
