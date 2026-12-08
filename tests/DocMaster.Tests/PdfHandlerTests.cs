@@ -124,7 +124,7 @@ public class PdfHandlerTests : IDisposable
 
         var text = _handler.ExtractText(path);
 
-        // PdfSharpCore text extraction is basic - verify it doesn't throw
+        // PDF text extraction is basic - verify it doesn't throw
         // The content stream parser may or may not capture all text depending on encoding
         Assert.NotNull(text);
     }
@@ -211,5 +211,21 @@ public class PdfHandlerTests : IDisposable
         Assert.True(result.Success);
         Assert.True(File.Exists(outputPath));
         Assert.True(_handler.IsProtected(outputPath));
+    }
+
+    [Fact]
+    public void RemoveProtection_WithOwnerPassword_RemovesEncryption()
+    {
+        var inputPath = Path.Combine(_testDir, "plain.pdf");
+        var protectedPath = Path.Combine(_testDir, "locked.pdf");
+        var outputPath = Path.Combine(_testDir, "unlocked.pdf");
+        _handler.CreateWithContent(inputPath, "Secret content");
+        _handler.SetPassword(inputPath, protectedPath, "owner123", "user123");
+
+        var result = _handler.RemoveProtection(protectedPath, outputPath, "owner123");
+
+        Assert.True(result.Success, result.Message);
+        Assert.False(_handler.IsProtected(outputPath));
+        Assert.Contains("Secret content", _handler.ExtractText(outputPath));
     }
 }

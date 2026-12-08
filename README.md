@@ -210,9 +210,9 @@ var protectedFiles = engine.ScanForProtectedFiles(@"C:\Documents", recursive: tr
 
 ## Dependencies
 
-- **DocumentFormat.OpenXml 3.0.2** — Microsoft's OpenXML SDK for Office file manipulation
+- **DocumentFormat.OpenXml 3.5.1** — Microsoft's OpenXML SDK for Office file manipulation
 - **CsvHelper 31.0.2** — Robust CSV parsing library
-- **PdfSharpCore 1.3.65** — PDF creation, manipulation, and text extraction
+- **PDFsharp 6.2.4** — PDF creation, manipulation, and text extraction
 
 ---
 
@@ -281,7 +281,7 @@ dotnet pack src/DocMaster -c Release
 | Aspect | DocMaster | Spire.Office |
 |---|---|---|
 | License | Open source (MIT) | Commercial |
-| Dependencies | OpenXML SDK + CsvHelper + PdfSharpCore | Proprietary |
+| Dependencies | OpenXML SDK + CsvHelper + PDFsharp | Proprietary |
 | DOCX/DOCM | Yes | Yes |
 | XLSX/XLSM | Yes | Yes |
 | PPTX | Yes | Yes |
