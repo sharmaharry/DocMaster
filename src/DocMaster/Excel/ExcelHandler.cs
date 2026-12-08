@@ -267,6 +267,92 @@ public class ExcelHandler : IDocumentHandler, IPasswordRemover, IDocumentCreator
     }
 
     /// <summary>
+    /// Replace text in text cells. Formulas, numbers and dates are not searched.
+    /// </summary>
+    public DocumentResult FindAndReplace(string inputPath, string outputPath, string find, string replace)
+    {
+        var invalid = TextReplacer.Validate(inputPath, outputPath, find);
+        if (invalid != null) return invalid;
+        if (Word.WordHandler.IsFileEncrypted(inputPath)) return DocumentResult.Fail("File is encrypted.");
+
+        try
+        {
+            File.Copy(inputPath, outputPath, true);
+            using var doc = SpreadsheetDocument.Open(outputPath, true);
+            var workbookPart = doc.WorkbookPart;
+            if (workbookPart == null) return DocumentResult.Fail("Workbook not found.");
+
+            // Shared strings are edited once each; remember the matches to count them per cell
+            var table = workbookPart.SharedStringTablePart?.SharedStringTable;
+            var sharedCounts = table?.Elements<SharedStringItem>()
+                .Select(item => ReplaceInStringItem(item, find, replace))
+                .ToList() ?? new List<int>();
+
+            var count = 0;
+            var hasFormulas = false;
+            foreach (var sheetPart in workbookPart.WorksheetParts)
+            {
+                foreach (var cell in sheetPart.Worksheet!.Descendants<Cell>())
+                {
+                    if (cell.CellFormula != null)
+                    {
+                        hasFormulas = true;
+                        continue;
+                    }
+
+                    var type = cell.DataType?.Value;
+                    if (type == CellValues.SharedString)
+                    {
+                        if (int.TryParse(cell.CellValue?.Text, out var index) && index < sharedCounts.Count)
+                            count += sharedCounts[index];
+                    }
+                    else if (type == CellValues.InlineString && cell.InlineString != null)
+                    {
+                        count += ReplaceInStringItem(cell.InlineString, find, replace);
+                    }
+                    else if (type == CellValues.String && cell.CellValue != null)
+                    {
+                        count += TextReplacer.Replace(new OpenXmlLeafTextElement[] { cell.CellValue }, find, replace);
+                    }
+                }
+
+                sheetPart.Worksheet.Save();
+            }
+
+            table?.Save();
+
+            if (count > 0 && hasFormulas)
+            {
+                var workbook = workbookPart.Workbook!;
+                workbook.CalculationProperties ??= new CalculationProperties();
+                workbook.CalculationProperties.FullCalculationOnLoad = true;
+                workbook.Save();
+            }
+
+            return TextReplacer.Success(count, find, outputPath);
+        }
+        catch (Exception ex)
+        {
+            return DocumentResult.Fail($"Find and replace failed: {ex.Message}");
+        }
+    }
+
+    private static int ReplaceInStringItem(OpenXmlElement item, string find, string replace)
+    {
+        // Phonetic guides also contain text elements, so take only plain text and runs
+        var segments = item.Elements()
+            .SelectMany(e => e switch
+            {
+                Text text => new[] { text },
+                Run run => run.Elements<Text>(),
+                _ => Enumerable.Empty<Text>()
+            })
+            .Cast<OpenXmlLeafTextElement>()
+            .ToList();
+        return TextReplacer.Replace(segments, find, replace);
+    }
+
+    /// <summary>
     /// Check if the workbook has any protection
     /// </summary>
     public bool IsProtected(string filePath)

@@ -127,4 +127,81 @@ public class ExcelHandlerTests : IDisposable
 
         Assert.False(_handler.IsProtected(path));
     }
+
+    [Fact]
+    public void FindAndReplace_ReplacesTextCells()
+    {
+        var input = Path.Combine(_testDir, "in.xlsx");
+        var output = Path.Combine(_testDir, "out.xlsx");
+        _handler.CreateFromData(input, new() { new() { "old name", "keep" }, new() { "old", "OLD" } });
+
+        var result = _handler.FindAndReplace(input, output, "old", "new");
+
+        Assert.True(result.Success, result.Message);
+        Assert.Equal("Replaced 2 occurrence(s) of 'old'.", result.Message);
+        Assert.Equal("new name", _handler.GetCellValue(output, "Sheet1", "A1"));
+        Assert.Equal("OLD", _handler.GetCellValue(output, "Sheet1", "B2"));
+        Assert.Equal("old name", _handler.GetCellValue(input, "Sheet1", "A1"));
+    }
+
+    [Fact]
+    public void FindAndReplace_SharedRichText_CountsEveryCellThatUsesIt()
+    {
+        var input = Path.Combine(_testDir, "shared.xlsx");
+        var output = Path.Combine(_testDir, "shared-out.xlsx");
+        _handler.CreateFromData(input, new() { new() { "x", "x" } });
+        using (var doc = DocumentFormat.OpenXml.Packaging.SpreadsheetDocument.Open(input, true))
+        {
+            var table = doc.WorkbookPart!.AddNewPart<DocumentFormat.OpenXml.Packaging.SharedStringTablePart>();
+            table.SharedStringTable = new DocumentFormat.OpenXml.Spreadsheet.SharedStringTable(
+                new DocumentFormat.OpenXml.Spreadsheet.SharedStringItem(
+                    new DocumentFormat.OpenXml.Spreadsheet.Run(new DocumentFormat.OpenXml.Spreadsheet.Text("Hel")),
+                    new DocumentFormat.OpenXml.Spreadsheet.Run(new DocumentFormat.OpenXml.Spreadsheet.Text("lo"))));
+            foreach (var cell in doc.WorkbookPart.WorksheetParts.First().Worksheet!
+                         .Descendants<DocumentFormat.OpenXml.Spreadsheet.Cell>())
+            {
+                cell.DataType = DocumentFormat.OpenXml.Spreadsheet.CellValues.SharedString;
+                cell.CellValue = new DocumentFormat.OpenXml.Spreadsheet.CellValue("0");
+            }
+        }
+
+        var result = _handler.FindAndReplace(input, output, "Hello", "Bye");
+
+        Assert.Equal("Replaced 2 occurrence(s) of 'Hello'.", result.Message);
+        Assert.Equal("Bye", _handler.GetCellValue(output, "Sheet1", "B1"));
+    }
+
+    [Fact]
+    public void FindAndReplace_LeavesFormulaAndRequestsRecalculation()
+    {
+        var input = Path.Combine(_testDir, "formula.xlsx");
+        var output = Path.Combine(_testDir, "formula-out.xlsx");
+        _handler.CreateFromData(input, new() { new() { "old", "cached old" } });
+        using (var doc = DocumentFormat.OpenXml.Packaging.SpreadsheetDocument.Open(input, true))
+        {
+            var cell = doc.WorkbookPart!.WorksheetParts.First().Worksheet!
+                .Descendants<DocumentFormat.OpenXml.Spreadsheet.Cell>().Last();
+            cell.CellFormula = new DocumentFormat.OpenXml.Spreadsheet.CellFormula("\"old \"&A1");
+        }
+
+        var result = _handler.FindAndReplace(input, output, "old", "new");
+
+        Assert.Equal("Replaced 1 occurrence(s) of 'old'.", result.Message);
+        using var saved = DocumentFormat.OpenXml.Packaging.SpreadsheetDocument.Open(output, false);
+        var formula = saved.WorkbookPart!.WorksheetParts.First().Worksheet!
+            .Descendants<DocumentFormat.OpenXml.Spreadsheet.CellFormula>().Single();
+        Assert.Equal("\"old \"&A1", formula.Text);
+        Assert.True(saved.WorkbookPart.Workbook!.CalculationProperties!.FullCalculationOnLoad!.Value);
+    }
+
+    [Fact]
+    public void FindAndReplace_EmptyFind_Fails()
+    {
+        var input = Path.Combine(_testDir, "e.xlsx");
+        _handler.CreateEmpty(input);
+
+        var result = _handler.FindAndReplace(input, Path.Combine(_testDir, "e-out.xlsx"), "", "x");
+
+        Assert.False(result.Success);
+    }
 }
