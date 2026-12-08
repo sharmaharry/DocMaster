@@ -1,9 +1,9 @@
 using System.Text;
 using DocMaster.Common;
-using PdfSharpCore.Drawing;
-using PdfSharpCore.Pdf;
-using PdfSharpCore.Pdf.IO;
-using PdfSharpCore.Pdf.Security;
+using PdfSharp.Drawing;
+using PdfSharp.Pdf;
+using PdfSharp.Pdf.IO;
+using PdfSharp.Pdf.Security;
 
 namespace DocMaster.Pdf;
 
@@ -58,7 +58,7 @@ public class PdfHandler : IDocumentHandler, IDocumentCreator
     /// </summary>
     public DocumentMetadata GetMetadata(string filePath)
     {
-        using var document = PdfReader.Open(filePath, PdfDocumentOpenMode.InformationOnly);
+        using var document = PdfReader.Open(filePath, PdfDocumentOpenMode.Import);
 
         return new DocumentMetadata
         {
@@ -89,7 +89,7 @@ public class PdfHandler : IDocumentHandler, IDocumentCreator
     /// </summary>
     public string ExtractText(string filePath)
     {
-        using var document = PdfReader.Open(filePath, PdfDocumentOpenMode.ReadOnly);
+        using var document = PdfReader.Open(filePath, PdfDocumentOpenMode.Import);
         var sb = new StringBuilder();
 
         for (int i = 0; i < document.PageCount; i++)
@@ -111,7 +111,7 @@ public class PdfHandler : IDocumentHandler, IDocumentCreator
     /// </summary>
     public int GetPageCount(string filePath)
     {
-        using var document = PdfReader.Open(filePath, PdfDocumentOpenMode.InformationOnly);
+        using var document = PdfReader.Open(filePath, PdfDocumentOpenMode.Import);
         return document.PageCount;
     }
 
@@ -120,7 +120,7 @@ public class PdfHandler : IDocumentHandler, IDocumentCreator
     /// </summary>
     public string GetPageText(string filePath, int pageNumber)
     {
-        using var document = PdfReader.Open(filePath, PdfDocumentOpenMode.ReadOnly);
+        using var document = PdfReader.Open(filePath, PdfDocumentOpenMode.Import);
         if (pageNumber < 1 || pageNumber > document.PageCount)
             throw new ArgumentOutOfRangeException(nameof(pageNumber),
                 $"Page number must be between 1 and {document.PageCount}");
@@ -165,14 +165,15 @@ public class PdfHandler : IDocumentHandler, IDocumentCreator
             if (!string.IsNullOrWhiteSpace(options.Subject))
                 document.Info.Subject = options.Subject;
 
+            SystemFontResolver.Register();
             var font = new XFont(options.FontName, options.FontSize);
             var brush = XBrushes.Black;
             var usableWidth = options.PageWidth - options.MarginLeft - options.MarginRight;
 
             var lines = content.Split('\n');
             var page = document.AddPage();
-            page.Width = new XUnit(options.PageWidth);
-            page.Height = new XUnit(options.PageHeight);
+            page.Width = XUnit.FromPoint(options.PageWidth);
+            page.Height = XUnit.FromPoint(options.PageHeight);
             var gfx = XGraphics.FromPdfPage(page);
             double y = options.MarginTop;
             double lineHeight = options.FontSize * 1.5;
@@ -185,8 +186,8 @@ public class PdfHandler : IDocumentHandler, IDocumentCreator
                     if (y + lineHeight > options.PageHeight - options.MarginBottom)
                     {
                         page = document.AddPage();
-                        page.Width = new XUnit(options.PageWidth);
-                        page.Height = new XUnit(options.PageHeight);
+                        page.Width = XUnit.FromPoint(options.PageWidth);
+                        page.Height = XUnit.FromPoint(options.PageHeight);
                         gfx = XGraphics.FromPdfPage(page);
                         y = options.MarginTop;
                     }
@@ -198,8 +199,9 @@ public class PdfHandler : IDocumentHandler, IDocumentCreator
                 }
             }
 
+            var pageCount = document.PageCount;
             document.Save(outputPath);
-            return DocumentResult.Ok($"PDF created with {document.PageCount} page(s)", outputPath);
+            return DocumentResult.Ok($"PDF created with {pageCount} page(s)", outputPath);
         }
         catch (Exception ex)
         {
@@ -225,8 +227,9 @@ public class PdfHandler : IDocumentHandler, IDocumentCreator
                     output.AddPage(input.Pages[i]);
                 }
             }
+            var pageCount = output.PageCount;
             output.Save(outputPath);
-            return DocumentResult.Ok($"Merged into {output.PageCount} pages", outputPath);
+            return DocumentResult.Ok($"Merged into {pageCount} pages", outputPath);
         }
         catch (Exception ex)
         {
@@ -296,7 +299,6 @@ public class PdfHandler : IDocumentHandler, IDocumentCreator
                 securitySettings.UserPassword = userPassword;
 
             // Set permissions
-            securitySettings.PermitAccessibilityExtractContent = true;
             securitySettings.PermitAnnotations = false;
             securitySettings.PermitAssembleDocument = false;
             securitySettings.PermitExtractContent = false;
@@ -333,9 +335,8 @@ public class PdfHandler : IDocumentHandler, IDocumentCreator
 
             using (document)
             {
-                // Clear security settings by saving without encryption
-                document.SecuritySettings.OwnerPassword = string.Empty;
-                document.SecuritySettings.UserPassword = string.Empty;
+                // Save without encryption
+                document.SecurityHandler.SetEncryptionToNoneAndResetPasswords();
                 document.Save(outputPath);
             }
 
@@ -355,7 +356,7 @@ public class PdfHandler : IDocumentHandler, IDocumentCreator
 
     private static string ExtractTextFromPage(PdfPage page)
     {
-        // PdfSharpCore doesn't have built-in text extraction from existing PDFs.
+        // PDFsharp doesn't have built-in text extraction from existing PDFs.
         // We parse the content stream for text operators (Tj, TJ, ', ")
         try
         {
@@ -366,9 +367,9 @@ public class PdfHandler : IDocumentHandler, IDocumentCreator
             var sb = new StringBuilder();
             foreach (var item in content.Elements)
             {
-                if (item is PdfSharpCore.Pdf.Advanced.PdfReference reference)
+                if (item is PdfSharp.Pdf.Advanced.PdfReference reference)
                 {
-                    var stream = reference.Value as PdfSharpCore.Pdf.PdfDictionary;
+                    var stream = reference.Value as PdfSharp.Pdf.PdfDictionary;
                     if (stream != null && stream.Stream != null)
                     {
                         var bytes = stream.Stream.UnfilteredValue;
