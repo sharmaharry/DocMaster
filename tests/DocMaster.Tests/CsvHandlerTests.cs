@@ -350,4 +350,87 @@ public class CsvHandlerTests : IDisposable
         Assert.True(result.Success, result.Message);
         Assert.Equal(new[] { "2", "b" }, _handler.ReadAsGrid(output, ";")[1]);
     }
+
+    [Fact]
+    public void MergeDocuments_AppendsRowsUnderOneHeader()
+    {
+        var a = WriteCsv("a.csv", "id,name\n1,Ann\n2,Bob\n");
+        var b = WriteCsv("b.csv", "id,name\n3,Cy\n");
+        var output = Path.Combine(_testDir, "merged.csv");
+
+        var result = _handler.MergeDocuments(new[] { a, b }, output);
+
+        Assert.True(result.Success, result.Message);
+        var grid = _handler.ReadAsGrid(output);
+        Assert.Equal(4, grid.Count);
+        Assert.Equal(new[] { "id", "name" }, grid[0]);
+        Assert.Equal(new[] { "3", "Cy" }, grid[3]);
+    }
+
+    [Fact]
+    public void MergeDocuments_KeepsQuotedDelimitersAndLineBreaks()
+    {
+        var a = WriteCsv("a.csv", "id,note\n1,\"a, b\"\n");
+        var b = WriteCsv("b.csv", "id,note\n2,\"line1\nline2\"\n");
+        var output = Path.Combine(_testDir, "merged.csv");
+
+        var result = _handler.MergeDocuments(new[] { a, b }, output);
+
+        Assert.True(result.Success, result.Message);
+        var grid = _handler.ReadAsGrid(output);
+        Assert.Equal("a, b", grid[1][1]);
+        Assert.Equal("line1\nline2", grid[2][1].Replace("\r\n", "\n"));
+    }
+
+    [Fact]
+    public void MergeDocuments_DifferentHeaders_FailsAndWritesNothing()
+    {
+        var a = WriteCsv("a.csv", "id,name\n1,Ann\n");
+        var b = WriteCsv("b.csv", "id,Name\n2,Bob\n");
+        var output = Path.Combine(_testDir, "merged.csv");
+
+        var result = _handler.MergeDocuments(new[] { a, b }, output);
+
+        Assert.False(result.Success);
+        Assert.Contains("header", result.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.False(File.Exists(output));
+    }
+
+    [Fact]
+    public void MergeDocuments_UsesTheDelimiterOfTheFirstFile()
+    {
+        var a = WriteCsv("a.csv", "id;name\n1;Ann\n");
+        var b = WriteCsv("b.csv", "id;name\n2;Bob\n");
+        var output = Path.Combine(_testDir, "merged.csv");
+
+        Assert.True(_handler.MergeDocuments(new[] { a, b }, output).Success);
+
+        Assert.Equal("id;name", File.ReadLines(output).First());
+    }
+
+    [Fact]
+    public void MergeDocuments_HeaderOnlyFileAddsNoRows_AndEmptyFileFails()
+    {
+        var a = WriteCsv("a.csv", "id,name\n1,Ann\n");
+        var headerOnly = WriteCsv("h.csv", "id,name\n");
+        var empty = WriteCsv("e.csv", "");
+        var output = Path.Combine(_testDir, "merged.csv");
+
+        Assert.True(_handler.MergeDocuments(new[] { a, headerOnly }, output).Success);
+        Assert.Equal(2, _handler.ReadAsGrid(output).Count);
+
+        var result = _handler.MergeDocuments(new[] { a, empty }, Path.Combine(_testDir, "m2.csv"));
+        Assert.False(result.Success);
+    }
+
+    [Fact]
+    public void MergeDocuments_InvalidArguments_Fail()
+    {
+        var a = WriteCsv("a.csv", "id\n1\n");
+
+        Assert.False(_handler.MergeDocuments(Array.Empty<string>(), Path.Combine(_testDir, "o.csv")).Success);
+        Assert.False(_handler.MergeDocuments(new[] { a, Path.Combine(_testDir, "missing.csv") },
+            Path.Combine(_testDir, "o.csv")).Success);
+        Assert.False(_handler.MergeDocuments(new[] { a }, a).Success);
+    }
 }

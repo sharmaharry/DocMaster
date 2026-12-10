@@ -505,6 +505,295 @@ public class ExcelHandler : IDocumentHandler, IPasswordRemover, IDocumentCreator
         }
     }
 
+    /// <summary>
+    /// Add the sheets of every later workbook to a copy of the first. Values, formulas, number formats and
+    /// merged cells are copied. Other formatting, defined names, tables, charts and images of later files are not.
+    /// </summary>
+    public DocumentResult MergeDocuments(IEnumerable<string> inputPaths, string outputPath)
+    {
+        var paths = inputPaths?.ToList() ?? new List<string>();
+        if (paths.Count == 0) return DocumentResult.Fail("No input files provided.");
+
+        foreach (var path in paths)
+        {
+            var invalid = PathGuard.Check(path, outputPath);
+            if (invalid != null) return invalid;
+            if (!File.Exists(path)) return DocumentResult.Fail($"File not found: {path}");
+            if (Word.WordHandler.IsFileEncrypted(path))
+                return DocumentResult.Fail($"{Path.GetFileName(path)} is encrypted.");
+        }
+
+        if (!Path.GetExtension(outputPath).Equals(Path.GetExtension(paths[0]), StringComparison.OrdinalIgnoreCase))
+            return DocumentResult.Fail("The output must have the same extension as the first input.");
+
+        var temp = $"{outputPath}.{Guid.NewGuid():N}.tmp";
+        try
+        {
+            var firstDateSystem = ReadsDate1904(paths[0]);
+            foreach (var path in paths.Skip(1))
+            {
+                var blocker = FindMergeBlocker(path, firstDateSystem);
+                if (blocker != null) return DocumentResult.Fail($"{Path.GetFileName(path)}: {blocker}");
+            }
+
+            // Decide every sheet name and check formulas before anything is written
+            var taken = new HashSet<string>(GetSheetNames(paths[0]), StringComparer.OrdinalIgnoreCase);
+            var plan = new List<(string Path, List<(string Source, string Target)> Sheets)>();
+            foreach (var path in paths.Skip(1))
+            {
+                var sheets = new List<(string Source, string Target)>();
+                foreach (var name in GetSheetNames(path))
+                {
+                    var target = UniqueSheetName(name, taken);
+                    taken.Add(target);
+                    sheets.Add((name, target));
+                }
+
+                if (sheets.Any(s => s.Source != s.Target) && HasCrossSheetFormula(path))
+                    return DocumentResult.Fail(
+                        $"{Path.GetFileName(path)} has a sheet whose name is already used, and its formulas refer to " +
+                        "sheets by name. Rename the sheet first, otherwise a formula could point at the wrong sheet.");
+                plan.Add((path, sheets));
+            }
+
+            // Work on a temporary copy, so a failure never touches a file that is already at the output path
+            File.Copy(paths[0], temp, true);
+            var dropped = new SortedSet<string>();
+            using (var target = SpreadsheetDocument.Open(temp, true))
+            {
+                var targetBook = target.WorkbookPart!;
+                var styles = new NumberFormatCopier(targetBook);
+                foreach (var (path, sheets) in plan)
+                {
+                    using var source = SpreadsheetDocument.Open(path, false);
+                    CopySheets(source.WorkbookPart!, targetBook, sheets, styles, dropped);
+                }
+
+                if (targetBook.CalculationChainPart != null) targetBook.DeletePart(targetBook.CalculationChainPart);
+                if (target.ThumbnailPart != null) target.DeletePart(target.ThumbnailPart);
+                if (target.ExtendedFilePropertiesPart != null) target.DeletePart(target.ExtendedFilePropertiesPart);
+                targetBook.Workbook!.CalculationProperties ??= new CalculationProperties();
+                targetBook.Workbook.CalculationProperties.FullCalculationOnLoad = true;
+                targetBook.Workbook.Save();
+            }
+
+            var message = $"Merged {paths.Count} workbooks into {GetSheetNames(temp).Count} sheets.";
+            if (dropped.Count > 0)
+                message += $" Not copied from later files: {string.Join(", ", dropped)}.";
+            File.Move(temp, outputPath, true);
+            return DocumentResult.Ok(message, outputPath);
+        }
+        catch (Exception ex)
+        {
+            return DocumentResult.Fail($"Failed to merge workbooks: {ex.Message}");
+        }
+        finally
+        {
+            if (File.Exists(temp)) File.Delete(temp);
+        }
+    }
+
+    private static bool ReadsDate1904(string path)
+    {
+        using var doc = SpreadsheetDocument.Open(path, false);
+        return doc.WorkbookPart!.Workbook!.WorkbookProperties?.Date1904?.Value == true;
+    }
+
+    // Things in a later workbook that cannot be copied without changing what it means
+    private static string? FindMergeBlocker(string path, bool firstDateSystem)
+    {
+        using var doc = SpreadsheetDocument.Open(path, false);
+        var book = doc.WorkbookPart!;
+        if (book.Workbook!.Sheets!.Elements<Sheet>().Any(s => book.GetPartById(s.Id!.Value!) is not WorksheetPart))
+            return "it has a chart sheet or macro sheet, which cannot be merged. Move the chart onto a worksheet first.";
+        if ((book.Workbook.WorkbookProperties?.Date1904?.Value == true) != firstDateSystem)
+            return "it uses a different date system than the first workbook (1900 against 1904), so its dates would shift by four years.";
+
+        var names = book.Workbook.DefinedNames?.Elements<DefinedName>().Select(n => n.Name?.Value)
+            .Where(n => !string.IsNullOrEmpty(n) && !n!.StartsWith("_xlnm", StringComparison.Ordinal)).ToList()
+            ?? new List<string?>();
+        foreach (var formula in book.WorksheetParts.SelectMany(p => p.Worksheet!.Descendants<CellFormula>())
+                     .Select(f => f.Text))
+        {
+            if (formula.Contains('['))
+                return "a formula uses a table or an external link, which would point at the wrong data after merging.";
+            var name = names.FirstOrDefault(n => Regex.IsMatch(formula, $@"(?<![w.]){Regex.Escape(n!)}(?![w.(])"));
+            if (name != null)
+                return $"a formula uses the defined name '{name}', which is not copied.";
+        }
+
+        return null;
+    }
+
+    // The text of a string item. Its InnerText would also include phonetic guides (furigana).
+    private static string ReadText(OpenXmlElement item) => string.Concat(item.Elements().SelectMany(e => e switch
+    {
+        Text text => new[] { text.Text },
+        Run run => new[] { run.Text?.Text ?? string.Empty },
+        _ => Array.Empty<string>()
+    }));
+
+    private static string UniqueSheetName(string name, HashSet<string> taken)
+    {
+        if (!taken.Contains(name)) return name;
+        for (var n = 2; ; n++)
+        {
+            var suffix = $" ({n})";
+            var candidate = (name.Length + suffix.Length > 31 ? name[..(31 - suffix.Length)] : name) + suffix;
+            if (!taken.Contains(candidate)) return candidate;
+        }
+    }
+
+    private static bool HasCrossSheetFormula(string path)
+    {
+        using var doc = SpreadsheetDocument.Open(path, false);
+        return doc.WorkbookPart!.WorksheetParts.Any(p => p.Worksheet!.Descendants<CellFormula>()
+            .Any(f => f.Text.Contains('!')));
+    }
+
+    private static void CopySheets(WorkbookPart source, WorkbookPart target, List<(string Source, string Target)> names,
+        NumberFormatCopier styles, SortedSet<string> dropped)
+    {
+        var sourceStrings = source.SharedStringTablePart?.SharedStringTable
+            ?.Elements<SharedStringItem>().ToList() ?? new List<SharedStringItem>();
+        var sourceFormats = source.WorkbookStylesPart?.Stylesheet;
+        var targetSheets = target.Workbook!.Sheets!;
+        var nextId = targetSheets.Elements<Sheet>().Max(s => s.SheetId!.Value) + 1;
+
+        if (source.Workbook!.DefinedNames?.HasChildren == true) dropped.Add("defined names");
+
+        foreach (var sourceSheet in source.Workbook.Sheets!.Elements<Sheet>())
+        {
+            var targetName = names.First(n => n.Source == sourceSheet.Name!.Value).Target;
+            var sourcePart = (WorksheetPart)source.GetPartById(sourceSheet.Id!.Value!);
+            var worksheet = sourcePart.Worksheet!;
+
+            if (sourcePart.DrawingsPart != null) dropped.Add("charts and images");
+            if (sourcePart.TableDefinitionParts.Any()) dropped.Add("tables");
+            if (worksheet.Elements<ConditionalFormatting>().Any()) dropped.Add("conditional formatting");
+            if (worksheet.Elements<DataValidations>().Any()) dropped.Add("data validation");
+            if (worksheet.Elements<Hyperlinks>().Any()) dropped.Add("hyperlinks");
+            if (sourcePart.WorksheetCommentsPart != null) dropped.Add("comments");
+            if (worksheet.Elements<SheetProtection>().Any()) dropped.Add("sheet protection");
+            if (worksheet.Elements<AutoFilter>().Any()) dropped.Add("filters");
+            if (worksheet.Elements<WorksheetExtensionList>().Any()) dropped.Add("extended formatting such as sparklines");
+
+            var data = (SheetData)worksheet.GetFirstChild<SheetData>()!.CloneNode(true);
+            foreach (var row in data.Elements<Row>())
+            {
+                row.StyleIndex = null;
+                row.CustomFormat = null;
+                foreach (var cell in row.Elements<Cell>())
+                    ConvertCell(cell, sourceStrings, sourceFormats, styles);
+            }
+
+            var part = target.AddNewPart<WorksheetPart>();
+            part.Worksheet = new Worksheet();
+            var columns = worksheet.GetFirstChild<Columns>();
+            if (columns != null)
+            {
+                var copy = (Columns)columns.CloneNode(true);
+                foreach (var column in copy.Elements<Column>()) column.Style = null;
+                part.Worksheet.Append(copy);
+            }
+
+            part.Worksheet.Append(data);
+            var merges = worksheet.GetFirstChild<MergeCells>();
+            if (merges != null) part.Worksheet.Append(merges.CloneNode(true));
+            part.Worksheet.Save();
+
+            targetSheets.Append(new Sheet
+            {
+                Id = target.GetIdOfPart(part),
+                SheetId = nextId++,
+                Name = targetName,
+                State = sourceSheet.State?.Value
+            });
+        }
+
+        if (source.PivotTableCacheDefinitionParts.Any()) dropped.Add("pivot tables");
+        if (source.GetPartsOfType<VbaProjectPart>().Any()) dropped.Add("macros");
+    }
+
+    private static void ConvertCell(Cell cell, List<SharedStringItem> strings, Stylesheet? sourceStyles,
+        NumberFormatCopier styles)
+    {
+        if (cell.DataType?.Value == CellValues.SharedString)
+        {
+            var text = int.TryParse(cell.CellValue?.Text, out var index) && index >= 0 && index < strings.Count
+                ? ReadText(strings[index])
+                : string.Empty;
+            cell.DataType = CellValues.InlineString;
+            cell.CellValue = null;
+            cell.InlineString = new InlineString(new Text(text) { Space = SpaceProcessingModeValues.Preserve });
+        }
+
+        cell.StyleIndex = cell.StyleIndex?.Value is > 0 && sourceStyles != null
+            ? styles.Map(sourceStyles, cell.StyleIndex.Value)
+            : null;
+    }
+
+    // Copies only the number format of a source cell style, so dates and percentages still look right
+    private sealed class NumberFormatCopier
+    {
+        private readonly Stylesheet _target;
+        private readonly Dictionary<(uint Id, string Code), uint> _formatIds = new();
+        private readonly Dictionary<uint, uint> _styleForFormat = new();
+
+        public NumberFormatCopier(WorkbookPart book)
+        {
+            var part = book.WorkbookStylesPart ?? book.AddNewPart<WorkbookStylesPart>();
+            part.Stylesheet ??= new Stylesheet(
+                new Fonts(new Font()),
+                new Fills(new Fill(new PatternFill { PatternType = PatternValues.None }),
+                    new Fill(new PatternFill { PatternType = PatternValues.Gray125 })),
+                new Borders(new Border()),
+                new CellStyleFormats(new CellFormat()),
+                new CellFormats(new CellFormat()));
+            _target = part.Stylesheet;
+            _target.CellFormats ??= new CellFormats(new CellFormat());
+        }
+
+        public uint? Map(Stylesheet source, uint sourceStyle)
+        {
+            var formats = source.CellFormats?.Elements<CellFormat>().ToList();
+            if (formats == null || sourceStyle >= formats.Count) return null;
+
+            var sourceId = formats[(int)sourceStyle].NumberFormatId?.Value ?? 0;
+            if (sourceId == 0) return null;
+
+            var targetId = sourceId;
+            if (sourceId >= 164)
+            {
+                var code = source.NumberingFormats?.Elements<NumberingFormat>()
+                    .FirstOrDefault(n => n.NumberFormatId?.Value == sourceId)?.FormatCode?.Value;
+                if (code == null) return null;
+
+                if (!_formatIds.TryGetValue((sourceId, code), out targetId))
+                {
+                    _target.NumberingFormats ??= new NumberingFormats();
+                    var existing = _target.NumberingFormats.Elements<NumberingFormat>()
+                        .FirstOrDefault(n => n.FormatCode?.Value == code);
+                    targetId = existing?.NumberFormatId?.Value ?? Math.Max(164,
+                        _target.NumberingFormats.Elements<NumberingFormat>()
+                            .Select(n => n.NumberFormatId!.Value + 1).DefaultIfEmpty(164u).Max());
+                    if (existing == null)
+                        _target.NumberingFormats.Append(new NumberingFormat { NumberFormatId = targetId, FormatCode = code });
+                    _formatIds[(sourceId, code)] = targetId;
+                }
+            }
+
+            if (!_styleForFormat.TryGetValue(targetId, out var style))
+            {
+                _target.CellFormats!.Append(new CellFormat { NumberFormatId = targetId, ApplyNumberFormat = true });
+                style = (uint)_target.CellFormats.Elements<CellFormat>().Count() - 1;
+                _styleForFormat[targetId] = style;
+            }
+
+            return style;
+        }
+    }
+
     // Data that stays in the file after its sheet is gone, and cannot be safely cut out
     private static string? FindRetainedData(WorkbookPart workbookPart, HashSet<string> wanted,
         List<string> removedNames)
@@ -806,13 +1095,16 @@ public class ExcelHandler : IDocumentHandler, IPasswordRemover, IDocumentCreator
 
     private string GetCellValueInternal(Cell cell, SharedStringTable? sharedStrings)
     {
+        if (cell.DataType?.Value == CellValues.InlineString && cell.InlineString != null)
+            return ReadText(cell.InlineString);
+
         var value = cell.CellValue?.Text ?? "";
         if (cell.DataType?.Value == CellValues.SharedString && sharedStrings != null)
         {
             if (int.TryParse(value, out int index))
             {
                 var item = sharedStrings.ElementAt(index);
-                return item.InnerText;
+                return ReadText(item);
             }
         }
         return value;

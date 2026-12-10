@@ -330,6 +330,66 @@ public class CsvHandler : IDocumentHandler, IDocumentCreator
         }
     }
 
+    /// <summary>
+    /// Append the data rows of every file under the header of the first. All files must have the same header.
+    /// </summary>
+    public DocumentResult MergeDocuments(IEnumerable<string> inputPaths, string outputPath)
+    {
+        var paths = inputPaths?.ToList() ?? new List<string>();
+        if (paths.Count == 0) return DocumentResult.Fail("No input files provided.");
+
+        foreach (var path in paths)
+        {
+            var invalid = PathGuard.Check(path, outputPath);
+            if (invalid != null) return invalid;
+            if (!File.Exists(path)) return DocumentResult.Fail($"File not found: {path}");
+        }
+
+        try
+        {
+            var delimiter = DelimiterFor(paths[0]);
+            var encoding = ReadEncoding(paths[0]);
+
+            List<string>? header = null;
+            var merged = new List<List<string>>();
+            foreach (var path in paths)
+            {
+                ReadEncoding(path); // fails on text that is not UTF-8 or UTF-16
+                var rows = ReadRowsStrict(path, DelimiterFor(path));
+                if (rows.Count == 0)
+                    return DocumentResult.Fail($"{Path.GetFileName(path)} has no rows.");
+
+                if (header == null)
+                {
+                    header = rows[0];
+                    merged.Add(header);
+                }
+                else if (!rows[0].SequenceEqual(header))
+                {
+                    return DocumentResult.Fail(
+                        $"{Path.GetFileName(path)} has a different header row than {Path.GetFileName(paths[0])}.");
+                }
+
+                merged.AddRange(rows.Skip(1));
+            }
+
+            var output = new StringBuilder();
+            foreach (var row in merged)
+                output.AppendLine(string.Join(delimiter, row.Select(f => EscapeField(f, delimiter))));
+
+            File.WriteAllText(outputPath, output.ToString(), encoding);
+            return DocumentResult.Ok($"Merged {paths.Count} files into {merged.Count - 1} data rows.", outputPath);
+        }
+        catch (DecoderFallbackException)
+        {
+            return DocumentResult.Fail("A file is not UTF-8 or UTF-16 text. Save it as UTF-8 and try again.");
+        }
+        catch (Exception ex)
+        {
+            return DocumentResult.Fail($"Failed to merge files: {ex.Message}");
+        }
+    }
+
     private static string DelimiterFor(string path)
     {
         if (Path.GetExtension(path).Equals(".tsv", StringComparison.OrdinalIgnoreCase)) return "\t";

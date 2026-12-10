@@ -485,4 +485,272 @@ public class PowerPointHandlerTests : IDisposable
 
         Assert.Throws<InvalidOperationException>(() => _handler.ReadTables(path));
     }
+
+    private string MakeDeck(string name, params string[] titles)
+    {
+        var path = Path.Combine(_testDir, name);
+        _handler.CreateWithSlides(path, titles.Select(t => (t, t + " body")).ToList());
+        return path;
+    }
+
+    [Fact]
+    public void MergeDocuments_AppendsSlidesInOrder()
+    {
+        var a = MakeDeck("a.pptx", "A1", "A2");
+        var b = MakeDeck("b.pptx", "B1");
+        var c = MakeDeck("c.pptx", "C1", "C2");
+        var output = Path.Combine(_testDir, "merged.pptx");
+
+        var result = _handler.MergeDocuments(new[] { a, b, c }, output);
+
+        Assert.True(result.Success, result.Message);
+        Assert.Equal(5, _handler.GetSlideCount(output));
+        Assert.Contains("A1", _handler.GetSlideText(output, 1));
+        Assert.Contains("B1", _handler.GetSlideText(output, 3));
+        Assert.Contains("C2", _handler.GetSlideText(output, 5));
+        using var doc = DocumentFormat.OpenXml.Packaging.PresentationDocument.Open(output, false);
+        var ids = doc.PresentationPart!.Presentation!.SlideIdList!
+            .Elements<DocumentFormat.OpenXml.Presentation.SlideId>().Select(s => s.Id!.Value).ToList();
+        Assert.Equal(ids.Count, ids.Distinct().Count());
+    }
+
+    [Fact]
+    public void MergeDocuments_KeepsTheFirstFileUnchanged()
+    {
+        var a = MakeDeck("a.pptx", "A1");
+        var before = File.ReadAllBytes(a);
+        var b = MakeDeck("b.pptx", "B1");
+
+        Assert.True(_handler.MergeDocuments(new[] { a, b }, Path.Combine(_testDir, "merged.pptx")).Success);
+
+        Assert.Equal(before, File.ReadAllBytes(a));
+    }
+
+    [Fact]
+    public void MergeDocuments_AppendedSlideKeepsItsLayoutAndMaster()
+    {
+        var a = MakeDeck("a.pptx", "A1");
+        var b = MakeDeck("b.pptx", "B1");
+        AddMasterAndLayout(b);
+        var output = Path.Combine(_testDir, "merged.pptx");
+
+        var result = _handler.MergeDocuments(new[] { a, b }, output);
+
+        Assert.True(result.Success, result.Message);
+        using var doc = DocumentFormat.OpenXml.Packaging.PresentationDocument.Open(output, false);
+        var presentationPart = doc.PresentationPart!;
+        var master = Assert.Single(presentationPart.SlideMasterParts);
+        var slide = presentationPart.SlideParts.Single(s => s.SlideLayoutPart != null);
+        Assert.Same(master, slide.SlideLayoutPart!.SlideMasterPart);
+        Assert.Single(presentationPart.Presentation!.SlideMasterIdList!
+            .Elements<DocumentFormat.OpenXml.Presentation.SlideMasterId>());
+        var layoutIds = master.SlideMaster!.SlideLayoutIdList!
+            .Elements<DocumentFormat.OpenXml.Presentation.SlideLayoutId>().Select(l => l.Id!.Value);
+        var masterIds = presentationPart.Presentation.SlideMasterIdList!
+            .Elements<DocumentFormat.OpenXml.Presentation.SlideMasterId>().Select(m => m.Id!.Value);
+        Assert.Equal(layoutIds.Count() + masterIds.Count(), layoutIds.Concat(masterIds).Distinct().Count());
+    }
+
+    [Fact]
+    public void MergeDocuments_AppendedSlideKeepsItsImage()
+    {
+        var a = MakeDeck("a.pptx", "A1");
+        var b = MakeDeck("b.pptx", "B1");
+        using (var doc = DocumentFormat.OpenXml.Packaging.PresentationDocument.Open(b, true))
+        {
+            var slide = doc.PresentationPart!.SlideParts.First();
+            var image = slide.AddNewPart<DocumentFormat.OpenXml.Packaging.ImagePart>("image/png");
+            image.FeedData(new MemoryStream(new byte[] { 0x89, 0x50, 0x4E, 0x47, 1, 2, 3 }));
+        }
+
+        var output = Path.Combine(_testDir, "merged.pptx");
+        Assert.True(_handler.MergeDocuments(new[] { a, b }, output).Success);
+
+        using var merged = DocumentFormat.OpenXml.Packaging.PresentationDocument.Open(output, false);
+        Assert.Single(merged.PresentationPart!.SlideParts.SelectMany(s => s.ImageParts));
+    }
+
+    [Fact]
+    public void MergeDocuments_SpeakerNotesAreNotCopied_AndTheResultSaysSo()
+    {
+        var a = MakeDeck("a.pptx", "A1");
+        var b = MakeDeck("b.pptx", "B1");
+        using (var doc = DocumentFormat.OpenXml.Packaging.PresentationDocument.Open(b, true))
+        {
+            var notes = doc.PresentationPart!.SlideParts.First().AddNewPart<DocumentFormat.OpenXml.Packaging.NotesSlidePart>();
+            notes.NotesSlide = new DocumentFormat.OpenXml.Presentation.NotesSlide(
+                new DocumentFormat.OpenXml.Presentation.CommonSlideData(
+                    new DocumentFormat.OpenXml.Presentation.ShapeTree()));
+        }
+
+        var output = Path.Combine(_testDir, "merged.pptx");
+        var result = _handler.MergeDocuments(new[] { a, b }, output);
+
+        Assert.True(result.Success, result.Message);
+        Assert.Contains("notes", result.Message, StringComparison.OrdinalIgnoreCase);
+        using var merged = DocumentFormat.OpenXml.Packaging.PresentationDocument.Open(output, false);
+        Assert.All(merged.PresentationPart!.SlideParts, s => Assert.Null(s.NotesSlidePart));
+    }
+
+    [Fact]
+    public void MergeDocuments_DifferentSlideSizes_FailsAndWritesNothing()
+    {
+        var a = MakeDeck("a.pptx", "A1");
+        var b = MakeDeck("b.pptx", "B1");
+        using (var doc = DocumentFormat.OpenXml.Packaging.PresentationDocument.Open(b, true))
+            doc.PresentationPart!.Presentation!.SlideSize =
+                new DocumentFormat.OpenXml.Presentation.SlideSize { Cx = 9144000, Cy = 6858000 };
+        using (var doc = DocumentFormat.OpenXml.Packaging.PresentationDocument.Open(a, true))
+            doc.PresentationPart!.Presentation!.SlideSize =
+                new DocumentFormat.OpenXml.Presentation.SlideSize { Cx = 12192000, Cy = 6858000 };
+
+        var output = Path.Combine(_testDir, "merged.pptx");
+        var result = _handler.MergeDocuments(new[] { a, b }, output);
+
+        Assert.False(result.Success);
+        Assert.Contains("size", result.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.False(File.Exists(output));
+    }
+
+    [Fact]
+    public void MergeDocuments_InvalidArguments_Fail()
+    {
+        var a = MakeDeck("a.pptx", "A1");
+        var output = Path.Combine(_testDir, "merged.pptx");
+        var locked = Path.Combine(_testDir, "locked.pptx");
+        File.WriteAllBytes(locked, new byte[] { 0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1 });
+
+        Assert.False(_handler.MergeDocuments(Array.Empty<string>(), output).Success);
+        Assert.False(_handler.MergeDocuments(new[] { a, Path.Combine(_testDir, "missing.pptx") }, output).Success);
+        Assert.False(_handler.MergeDocuments(new[] { a }, a).Success);
+        Assert.False(_handler.MergeDocuments(new[] { a, locked }, output).Success);
+        Assert.False(File.Exists(output));
+    }
+
+    // Gives a deck one slide master with one layout (and the theme they need), and points its first slide at the layout
+    private static void AddMasterAndLayout(string path)
+    {
+        using var doc = DocumentFormat.OpenXml.Packaging.PresentationDocument.Open(path, true);
+        var presentationPart = doc.PresentationPart!;
+        var masterPart = presentationPart.AddNewPart<DocumentFormat.OpenXml.Packaging.SlideMasterPart>();
+        var layoutPart = masterPart.AddNewPart<DocumentFormat.OpenXml.Packaging.SlideLayoutPart>();
+        var themePart = masterPart.AddNewPart<DocumentFormat.OpenXml.Packaging.ThemePart>();
+        themePart.Theme = new DocumentFormat.OpenXml.Drawing.Theme(
+            "<a:theme xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\" name=\"T\"><a:themeElements>" +
+            "<a:clrScheme name=\"C\"><a:dk1><a:sysClr val=\"windowText\" lastClr=\"000000\"/></a:dk1><a:lt1><a:sysClr val=\"window\" lastClr=\"FFFFFF\"/></a:lt1>" +
+            "<a:dk2><a:srgbClr val=\"1F497D\"/></a:dk2><a:lt2><a:srgbClr val=\"EEECE1\"/></a:lt2>" +
+            "<a:accent1><a:srgbClr val=\"4F81BD\"/></a:accent1><a:accent2><a:srgbClr val=\"C0504D\"/></a:accent2><a:accent3><a:srgbClr val=\"9BBB59\"/></a:accent3>" +
+            "<a:accent4><a:srgbClr val=\"8064A2\"/></a:accent4><a:accent5><a:srgbClr val=\"4BACC6\"/></a:accent5><a:accent6><a:srgbClr val=\"F79646\"/></a:accent6>" +
+            "<a:hlink><a:srgbClr val=\"0000FF\"/></a:hlink><a:folHlink><a:srgbClr val=\"800080\"/></a:folHlink></a:clrScheme>" +
+            "<a:fontScheme name=\"F\"><a:majorFont><a:latin typeface=\"Calibri\"/><a:ea typeface=\"\"/><a:cs typeface=\"\"/></a:majorFont>" +
+            "<a:minorFont><a:latin typeface=\"Calibri\"/><a:ea typeface=\"\"/><a:cs typeface=\"\"/></a:minorFont></a:fontScheme>" +
+            "<a:fmtScheme name=\"M\"><a:fillStyleLst><a:solidFill><a:schemeClr val=\"phClr\"/></a:solidFill><a:solidFill><a:schemeClr val=\"phClr\"/></a:solidFill><a:solidFill><a:schemeClr val=\"phClr\"/></a:solidFill></a:fillStyleLst>" +
+            "<a:lnStyleLst><a:ln w=\"9525\"><a:solidFill><a:schemeClr val=\"phClr\"/></a:solidFill></a:ln><a:ln w=\"9525\"><a:solidFill><a:schemeClr val=\"phClr\"/></a:solidFill></a:ln><a:ln w=\"9525\"><a:solidFill><a:schemeClr val=\"phClr\"/></a:solidFill></a:ln></a:lnStyleLst>" +
+            "<a:effectStyleLst><a:effectStyle><a:effectLst/></a:effectStyle><a:effectStyle><a:effectLst/></a:effectStyle><a:effectStyle><a:effectLst/></a:effectStyle></a:effectStyleLst>" +
+            "<a:bgFillStyleLst><a:solidFill><a:schemeClr val=\"phClr\"/></a:solidFill><a:solidFill><a:schemeClr val=\"phClr\"/></a:solidFill><a:solidFill><a:schemeClr val=\"phClr\"/></a:solidFill></a:bgFillStyleLst></a:fmtScheme>" +
+            "</a:themeElements></a:theme>");
+        masterPart.AddPart(themePart);
+
+        static DocumentFormat.OpenXml.Presentation.CommonSlideData Empty() =>
+            new(new DocumentFormat.OpenXml.Presentation.ShapeTree(
+                new DocumentFormat.OpenXml.Presentation.NonVisualGroupShapeProperties(
+                    new DocumentFormat.OpenXml.Presentation.NonVisualDrawingProperties { Id = 1, Name = "" },
+                    new DocumentFormat.OpenXml.Presentation.NonVisualGroupShapeDrawingProperties(),
+                    new DocumentFormat.OpenXml.Presentation.ApplicationNonVisualDrawingProperties()),
+                new DocumentFormat.OpenXml.Presentation.GroupShapeProperties()));
+
+        layoutPart.SlideLayout = new DocumentFormat.OpenXml.Presentation.SlideLayout(Empty());
+        layoutPart.AddPart(masterPart);
+        masterPart.SlideMaster = new DocumentFormat.OpenXml.Presentation.SlideMaster(
+            Empty(),
+            new DocumentFormat.OpenXml.Presentation.ColorMap
+            {
+                Background1 = DocumentFormat.OpenXml.Drawing.ColorSchemeIndexValues.Light1,
+                Text1 = DocumentFormat.OpenXml.Drawing.ColorSchemeIndexValues.Dark1,
+                Background2 = DocumentFormat.OpenXml.Drawing.ColorSchemeIndexValues.Light2,
+                Text2 = DocumentFormat.OpenXml.Drawing.ColorSchemeIndexValues.Dark2,
+                Accent1 = DocumentFormat.OpenXml.Drawing.ColorSchemeIndexValues.Accent1,
+                Accent2 = DocumentFormat.OpenXml.Drawing.ColorSchemeIndexValues.Accent2,
+                Accent3 = DocumentFormat.OpenXml.Drawing.ColorSchemeIndexValues.Accent3,
+                Accent4 = DocumentFormat.OpenXml.Drawing.ColorSchemeIndexValues.Accent4,
+                Accent5 = DocumentFormat.OpenXml.Drawing.ColorSchemeIndexValues.Accent5,
+                Accent6 = DocumentFormat.OpenXml.Drawing.ColorSchemeIndexValues.Accent6,
+                Hyperlink = DocumentFormat.OpenXml.Drawing.ColorSchemeIndexValues.Hyperlink,
+                FollowedHyperlink = DocumentFormat.OpenXml.Drawing.ColorSchemeIndexValues.FollowedHyperlink
+            },
+            new DocumentFormat.OpenXml.Presentation.SlideLayoutIdList(
+                new DocumentFormat.OpenXml.Presentation.SlideLayoutId
+                {
+                    Id = 2147483649, RelationshipId = masterPart.GetIdOfPart(layoutPart)
+                }));
+
+        var presentation = presentationPart.Presentation!;
+        var masterIds = presentation.SlideMasterIdList ??= new DocumentFormat.OpenXml.Presentation.SlideMasterIdList();
+        masterIds.Append(new DocumentFormat.OpenXml.Presentation.SlideMasterId
+        {
+            Id = 2147483648, RelationshipId = presentationPart.GetIdOfPart(masterPart)
+        });
+        presentationPart.SlideParts.First().AddPart(layoutPart);
+    }
+
+    [Fact]
+    public void MergeDocuments_EveryDeckWithAMaster_GetsUniqueMasterAndLayoutIds()
+    {
+        var a = MakeDeck("a.pptx", "A1");
+        var b = MakeDeck("b.pptx", "B1");
+        var c = MakeDeck("c.pptx", "C1");
+        AddMasterAndLayout(a);
+        AddMasterAndLayout(b);
+        AddMasterAndLayout(c);
+        var output = Path.Combine(_testDir, "merged.pptx");
+
+        var result = _handler.MergeDocuments(new[] { a, b, c }, output);
+
+        Assert.True(result.Success, result.Message);
+        using var doc = DocumentFormat.OpenXml.Packaging.PresentationDocument.Open(output, false);
+        var presentationPart = doc.PresentationPart!;
+        var ids = presentationPart.Presentation!.SlideMasterIdList!
+            .Elements<DocumentFormat.OpenXml.Presentation.SlideMasterId>().Select(m => m.Id!.Value)
+            .Concat(presentationPart.SlideMasterParts.SelectMany(m => m.SlideMaster!.SlideLayoutIdList!
+                .Elements<DocumentFormat.OpenXml.Presentation.SlideLayoutId>().Select(l => l.Id!.Value)))
+            .ToList();
+        Assert.Equal(6, ids.Count);
+        Assert.Equal(ids.Count, ids.Distinct().Count());
+    }
+
+    [Fact]
+    public void MergeDocuments_AppendedVideo_IsCopiedIntoTheNewFile()
+    {
+        var a = MakeDeck("a.pptx", "A1");
+        var b = MakeDeck("b.pptx", "B1");
+        using (var doc = DocumentFormat.OpenXml.Packaging.PresentationDocument.Open(b, true))
+        {
+            var media = doc.CreateMediaDataPart("video/mp4", ".mp4");
+            using (var stream = media.GetStream()) stream.Write(new byte[] { 1, 2, 3, 4 });
+            doc.PresentationPart!.SlideParts.First().AddVideoReferenceRelationship(media);
+        }
+
+        var output = Path.Combine(_testDir, "merged.pptx");
+        var result = _handler.MergeDocuments(new[] { a, b }, output);
+
+        Assert.True(result.Success, result.Message);
+        using var merged = DocumentFormat.OpenXml.Packaging.PresentationDocument.Open(output, false);
+        var slide = merged.PresentationPart!.SlideParts.Single(s => s.DataPartReferenceRelationships.Any());
+        var copied = Assert.Single(slide.DataPartReferenceRelationships).DataPart;
+        using var data = copied.GetStream();
+        Assert.Equal(4, data.Length);
+    }
+
+    [Fact]
+    public void MergeDocuments_FailureKeepsAnExistingOutputFile()
+    {
+        var a = MakeDeck("a.pptx", "A1");
+        var output = Path.Combine(_testDir, "merged.pptx");
+        File.WriteAllText(output, "precious");
+
+        var result = _handler.MergeDocuments(new[] { a, Path.Combine(_testDir, "missing.pptx") }, output);
+
+        Assert.False(result.Success);
+        Assert.Equal("precious", File.ReadAllText(output));
+    }
 }
