@@ -257,4 +257,213 @@ public class WordHandlerTests : IDisposable
         Assert.Equal("Replaced 1 occurrence(s) of 'Acme'.", result.Message);
         Assert.Equal("ZenithZenith", BodyText(output));
     }
+
+    private string CreateDocxWithBlocks(string name, params DocumentFormat.OpenXml.OpenXmlElement[] blocks)
+    {
+        var path = Path.Combine(_testDir, name);
+        _handler.CreateEmpty(path);
+        using var doc = DocumentFormat.OpenXml.Packaging.WordprocessingDocument.Open(path, true);
+        var body = doc.MainDocumentPart!.Document!.Body!;
+        body.RemoveAllChildren<DocumentFormat.OpenXml.Wordprocessing.Paragraph>();
+        foreach (var block in blocks.Reverse())
+            body.PrependChild(block);
+        return path;
+    }
+
+    private static DocumentFormat.OpenXml.Wordprocessing.TableCell DocCell(string text) =>
+        new(new DocumentFormat.OpenXml.Wordprocessing.Paragraph(Run(text)));
+
+    private static DocumentFormat.OpenXml.Wordprocessing.TableRow DocRow(
+        params DocumentFormat.OpenXml.Wordprocessing.TableCell[] cells) => new(cells);
+
+    private static DocumentFormat.OpenXml.Wordprocessing.Table DocTable(
+        params DocumentFormat.OpenXml.Wordprocessing.TableRow[] rows) => new(rows);
+
+    [Fact]
+    public void ReadTables_ReturnsTablesInDocumentOrder()
+    {
+        var path = CreateDocxWithBlocks("tables.docx",
+            DocTable(DocRow(DocCell("Name"), DocCell("Qty")), DocRow(DocCell("Pen"), DocCell("3"))),
+            new DocumentFormat.OpenXml.Wordprocessing.Paragraph(Run("between")),
+            DocTable(DocRow(DocCell("Solo"))));
+
+        var tables = _handler.ReadTables(path);
+
+        Assert.Equal(2, tables.Count);
+        Assert.Equal(new[] { "Name", "Qty" }, tables[0][0]);
+        Assert.Equal(new[] { "Pen", "3" }, tables[0][1]);
+        Assert.Equal(new[] { "Solo" }, tables[1][0]);
+    }
+
+    [Fact]
+    public void ReadTables_MergedCells_KeepEveryRowTheSameWidth()
+    {
+        var wide = DocCell("Wide");
+        wide.PrependChild(new DocumentFormat.OpenXml.Wordprocessing.TableCellProperties(
+            new DocumentFormat.OpenXml.Wordprocessing.GridSpan { Val = 2 }));
+        var tall = DocCell("Tall");
+        tall.PrependChild(new DocumentFormat.OpenXml.Wordprocessing.TableCellProperties(
+            new DocumentFormat.OpenXml.Wordprocessing.VerticalMerge
+            {
+                Val = DocumentFormat.OpenXml.Wordprocessing.MergedCellValues.Restart
+            }));
+        var below = DocCell("ghost");
+        below.PrependChild(new DocumentFormat.OpenXml.Wordprocessing.TableCellProperties(
+            new DocumentFormat.OpenXml.Wordprocessing.VerticalMerge()));
+        var path = CreateDocxWithBlocks("merged.docx", DocTable(
+            DocRow(wide, DocCell("C")),
+            DocRow(tall, DocCell("y"), DocCell("z")),
+            DocRow(below, DocCell("y2"), DocCell("z2"))));
+
+        var table = _handler.ReadTables(path).Single();
+
+        Assert.Equal(new[] { "Wide", "", "C" }, table[0]);
+        Assert.Equal(new[] { "Tall", "y", "z" }, table[1]);
+        Assert.Equal(new[] { "", "y2", "z2" }, table[2]);
+    }
+
+    [Fact]
+    public void ReadTables_CellText_KeepsParagraphsTabsAndBreaksButNotDeletedText()
+    {
+        var cell = new DocumentFormat.OpenXml.Wordprocessing.TableCell(
+            new DocumentFormat.OpenXml.Wordprocessing.Paragraph(
+                Run("one"),
+                new DocumentFormat.OpenXml.Wordprocessing.Run(new DocumentFormat.OpenXml.Wordprocessing.TabChar()),
+                Run("two")),
+            new DocumentFormat.OpenXml.Wordprocessing.Paragraph(
+                Run("a"),
+                new DocumentFormat.OpenXml.Wordprocessing.Run(new DocumentFormat.OpenXml.Wordprocessing.Break()),
+                Run("b")),
+            new DocumentFormat.OpenXml.Wordprocessing.Paragraph(
+                new DocumentFormat.OpenXml.Wordprocessing.DeletedRun(
+                    new DocumentFormat.OpenXml.Wordprocessing.Run(
+                        new DocumentFormat.OpenXml.Wordprocessing.DeletedText("gone"))),
+                Run("kept")));
+        var path = CreateDocxWithBlocks("cell.docx", DocTable(DocRow(cell)));
+
+        var text = _handler.ReadTables(path).Single().Single().Single();
+
+        Assert.Equal("one\ttwo\na\nb\nkept", text);
+    }
+
+    [Fact]
+    public void ReadTables_NestedTable_IsListedSeparatelyAfterItsParent()
+    {
+        var outer = new DocumentFormat.OpenXml.Wordprocessing.TableCell(
+            new DocumentFormat.OpenXml.Wordprocessing.Paragraph(Run("outer")),
+            DocTable(DocRow(DocCell("inner"))),
+            new DocumentFormat.OpenXml.Wordprocessing.Paragraph());
+        var path = CreateDocxWithBlocks("nested.docx", DocTable(DocRow(outer)));
+
+        var tables = _handler.ReadTables(path);
+
+        Assert.Equal(2, tables.Count);
+        Assert.Equal("outer", tables[0][0][0]);
+        Assert.Equal("inner", tables[1][0][0]);
+    }
+
+    [Fact]
+    public void ReadTables_TableInTextBoxStoredTwice_IsReturnedOnce()
+    {
+        static DocumentFormat.OpenXml.Wordprocessing.TextBoxContent Box() =>
+            new(DocTable(DocRow(DocCell("boxed"))), new DocumentFormat.OpenXml.Wordprocessing.Paragraph());
+        var shape = new DocumentFormat.OpenXml.Office2010.Word.DrawingShape.WordprocessingShape(
+            new DocumentFormat.OpenXml.Office2010.Word.DrawingShape.TextBoxInfo2(Box()));
+        var drawing = new DocumentFormat.OpenXml.Wordprocessing.Drawing(
+            new DocumentFormat.OpenXml.Drawing.Wordprocessing.Inline(
+                new DocumentFormat.OpenXml.Drawing.Graphic(
+                    new DocumentFormat.OpenXml.Drawing.GraphicData(shape)
+                    {
+                        Uri = "http://schemas.microsoft.com/office/word/2010/wordprocessingShape"
+                    })));
+        var picture = new DocumentFormat.OpenXml.Wordprocessing.Picture(
+            new DocumentFormat.OpenXml.Vml.Shape(new DocumentFormat.OpenXml.Vml.TextBox(Box())));
+        var content = new DocumentFormat.OpenXml.AlternateContent(
+            new DocumentFormat.OpenXml.AlternateContentChoice(drawing) { Requires = "wps" },
+            new DocumentFormat.OpenXml.AlternateContentFallback(picture));
+        var path = CreateDocxWithBlocks("boxed.docx",
+            new DocumentFormat.OpenXml.Wordprocessing.Paragraph(
+                new DocumentFormat.OpenXml.Wordprocessing.Run(content)));
+
+        var tables = _handler.ReadTables(path);
+
+        Assert.Equal("boxed", Assert.Single(tables)[0][0]);
+    }
+
+    [Fact]
+    public void ReadTables_NoTables_ReturnsEmptyList()
+    {
+        var path = CreateDocxWithBlocks("none.docx",
+            new DocumentFormat.OpenXml.Wordprocessing.Paragraph(Run("just text")));
+
+        Assert.Empty(_handler.ReadTables(path));
+    }
+
+    [Fact]
+    public void ReadTables_EncryptedFile_Throws()
+    {
+        var path = Path.Combine(_testDir, "locked-tables.docx");
+        File.WriteAllBytes(path, new byte[] { 0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1 });
+
+        Assert.Throws<InvalidOperationException>(() => _handler.ReadTables(path));
+    }
+
+    [Fact]
+    public void ReadTables_RowsAndCellsInsideContentControls_AreKept()
+    {
+        var rowControl = new DocumentFormat.OpenXml.Wordprocessing.SdtRow(
+            new DocumentFormat.OpenXml.Wordprocessing.SdtContentRow(DocRow(DocCell("data1"), DocCell("data2"))));
+        var cellControl = new DocumentFormat.OpenXml.Wordprocessing.TableRow(
+            DocCell("a"),
+            new DocumentFormat.OpenXml.Wordprocessing.SdtCell(
+                new DocumentFormat.OpenXml.Wordprocessing.SdtContentCell(DocCell("b"))));
+        var path = CreateDocxWithBlocks("controls.docx",
+            new DocumentFormat.OpenXml.Wordprocessing.Table(DocRow(DocCell("H1"), DocCell("H2")), rowControl, cellControl));
+
+        var table = _handler.ReadTables(path).Single();
+
+        Assert.Equal(new[] { "H1", "H2" }, table[0]);
+        Assert.Equal(new[] { "data1", "data2" }, table[1]);
+        Assert.Equal(new[] { "a", "b" }, table[2]);
+    }
+
+    [Fact]
+    public void ReadTables_RowsThatStartOrEndPartWayAcrossTheGrid_AreAligned()
+    {
+        var startsLate = DocRow(DocCell("onlyB"));
+        startsLate.PrependChild(new DocumentFormat.OpenXml.Wordprocessing.TableRowProperties(
+            new DocumentFormat.OpenXml.Wordprocessing.GridBefore { Val = 1 }));
+        var endsEarly = DocRow(DocCell("onlyA"));
+        endsEarly.PrependChild(new DocumentFormat.OpenXml.Wordprocessing.TableRowProperties(
+            new DocumentFormat.OpenXml.Wordprocessing.GridAfter { Val = 1 }));
+        var path = CreateDocxWithBlocks("grid.docx",
+            DocTable(DocRow(DocCell("A"), DocCell("B")), startsLate, endsEarly));
+
+        var table = _handler.ReadTables(path).Single();
+
+        Assert.Equal(new[] { "A", "B" }, table[0]);
+        Assert.Equal(new[] { "", "onlyB" }, table[1]);
+        Assert.Equal(new[] { "onlyA", "" }, table[2]);
+    }
+
+    [Fact]
+    public void ReadTables_DeletedTabsBreaksAndRows_AreLeftOut()
+    {
+        var cell = new DocumentFormat.OpenXml.Wordprocessing.TableCell(
+            new DocumentFormat.OpenXml.Wordprocessing.Paragraph(
+                Run("keep"),
+                new DocumentFormat.OpenXml.Wordprocessing.DeletedRun(
+                    new DocumentFormat.OpenXml.Wordprocessing.Run(
+                        new DocumentFormat.OpenXml.Wordprocessing.TabChar(),
+                        new DocumentFormat.OpenXml.Wordprocessing.DeletedText("gone"),
+                        new DocumentFormat.OpenXml.Wordprocessing.Break()))));
+        var deletedRow = DocRow(DocCell("removed"));
+        deletedRow.PrependChild(new DocumentFormat.OpenXml.Wordprocessing.TableRowProperties(
+            new DocumentFormat.OpenXml.Wordprocessing.Deleted { Id = "7", Author = "someone" }));
+        var path = CreateDocxWithBlocks("deleted.docx", DocTable(DocRow(cell), deletedRow));
+
+        var table = _handler.ReadTables(path).Single();
+
+        Assert.Equal("keep", Assert.Single(table).Single());
+    }
 }

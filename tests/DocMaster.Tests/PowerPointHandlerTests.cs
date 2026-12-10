@@ -361,4 +361,128 @@ public class PowerPointHandlerTests : IDisposable
         Assert.Contains("zoom", result.Message);
         Assert.False(File.Exists(output));
     }
+
+    private static DocumentFormat.OpenXml.Drawing.TableCell SlideCell(params string[] paragraphs)
+    {
+        var body = new DocumentFormat.OpenXml.Drawing.TextBody(
+            new DocumentFormat.OpenXml.Drawing.BodyProperties(),
+            new DocumentFormat.OpenXml.Drawing.ListStyle());
+        foreach (var text in paragraphs)
+        {
+            var paragraph = new DocumentFormat.OpenXml.Drawing.Paragraph();
+            var parts = text.Split('|');
+            for (var i = 0; i < parts.Length; i++)
+            {
+                if (i > 0) paragraph.Append(new DocumentFormat.OpenXml.Drawing.Break());
+                paragraph.Append(new DocumentFormat.OpenXml.Drawing.Run(new DocumentFormat.OpenXml.Drawing.Text(parts[i])));
+            }
+            body.Append(paragraph);
+        }
+
+        return new DocumentFormat.OpenXml.Drawing.TableCell(body);
+    }
+
+    private static DocumentFormat.OpenXml.Drawing.TableRow SlideRow(
+        params DocumentFormat.OpenXml.Drawing.TableCell[] cells) => new(cells);
+
+    private static DocumentFormat.OpenXml.Drawing.Table SlideTable(
+        params DocumentFormat.OpenXml.Drawing.TableRow[] rows) => new(rows);
+
+    private string CreateDeckWithTables(string name,
+        params (int Slide, DocumentFormat.OpenXml.Drawing.Table Table)[] tables)
+    {
+        var path = Path.Combine(_testDir, name);
+        _handler.CreateWithSlides(path, new() { ("One", "a"), ("Two", "b"), ("Three", "c") });
+        using var doc = DocumentFormat.OpenXml.Packaging.PresentationDocument.Open(path, true);
+        var presentationPart = doc.PresentationPart!;
+        var slideParts = presentationPart.Presentation!.SlideIdList!
+            .Elements<DocumentFormat.OpenXml.Presentation.SlideId>()
+            .Select(id => (DocumentFormat.OpenXml.Packaging.SlidePart)presentationPart.GetPartById(id.RelationshipId!))
+            .ToList();
+
+        uint shapeId = 100;
+        foreach (var (slide, table) in tables)
+        {
+            slideParts[slide - 1].Slide!.CommonSlideData!.ShapeTree!.Append(
+                new DocumentFormat.OpenXml.Presentation.GraphicFrame(
+                    new DocumentFormat.OpenXml.Presentation.NonVisualGraphicFrameProperties(
+                        new DocumentFormat.OpenXml.Presentation.NonVisualDrawingProperties
+                            { Id = shapeId++, Name = "Table" },
+                        new DocumentFormat.OpenXml.Presentation.NonVisualGraphicFrameDrawingProperties(),
+                        new DocumentFormat.OpenXml.Presentation.ApplicationNonVisualDrawingProperties()),
+                    new DocumentFormat.OpenXml.Drawing.Graphic(
+                        new DocumentFormat.OpenXml.Drawing.GraphicData(table)
+                        {
+                            Uri = "http://schemas.openxmlformats.org/drawingml/2006/table"
+                        })));
+        }
+
+        return path;
+    }
+
+    [Fact]
+    public void ReadTables_ReturnsTablesInSlideOrder()
+    {
+        var path = CreateDeckWithTables("tables.pptx",
+            (3, SlideTable(SlideRow(SlideCell("Z")))),
+            (1, SlideTable(SlideRow(SlideCell("A"), SlideCell("B")), SlideRow(SlideCell("1"), SlideCell("2")))));
+
+        var tables = _handler.ReadTables(path);
+
+        Assert.Equal(2, tables.Count);
+        Assert.Equal(new[] { "A", "B" }, tables[0][0]);
+        Assert.Equal(new[] { "1", "2" }, tables[0][1]);
+        Assert.Equal(new[] { "Z" }, tables[1][0]);
+    }
+
+    [Fact]
+    public void ReadTables_MergedCells_AreEmptyAfterTheFirst()
+    {
+        var wide = SlideCell("Wide");
+        wide.GridSpan = 2;
+        var acrossGhost = SlideCell("ghost");
+        acrossGhost.HorizontalMerge = true;
+        var tall = SlideCell("Tall");
+        tall.RowSpan = 2;
+        var belowGhost = SlideCell("ghost");
+        belowGhost.VerticalMerge = true;
+        var path = CreateDeckWithTables("merged.pptx", (1, SlideTable(
+            SlideRow(wide, acrossGhost, SlideCell("C")),
+            SlideRow(tall, SlideCell("y"), SlideCell("z")),
+            SlideRow(belowGhost, SlideCell("y2"), SlideCell("z2")))));
+
+        var table = _handler.ReadTables(path).Single();
+
+        Assert.Equal(new[] { "Wide", "", "C" }, table[0]);
+        Assert.Equal(new[] { "Tall", "y", "z" }, table[1]);
+        Assert.Equal(new[] { "", "y2", "z2" }, table[2]);
+    }
+
+    [Fact]
+    public void ReadTables_CellText_JoinsParagraphsAndKeepsLineBreaks()
+    {
+        var path = CreateDeckWithTables("text.pptx",
+            (1, SlideTable(SlideRow(SlideCell("first|second", "next paragraph")))));
+
+        var text = _handler.ReadTables(path).Single().Single().Single();
+
+        Assert.Equal("first\nsecond\nnext paragraph", text);
+    }
+
+    [Fact]
+    public void ReadTables_NoTables_ReturnsEmptyList()
+    {
+        var path = CreateDeckWithTables("none.pptx");
+
+        Assert.Empty(_handler.ReadTables(path));
+    }
+
+    [Fact]
+    public void ReadTables_EncryptedFile_Throws()
+    {
+        var path = Path.Combine(_testDir, "locked-tables.pptx");
+        File.WriteAllBytes(path, new byte[] { 0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1 });
+
+        Assert.Throws<InvalidOperationException>(() => _handler.ReadTables(path));
+    }
 }

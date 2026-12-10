@@ -340,6 +340,109 @@ public class WordHandler : IDocumentHandler, IPasswordRemover, IDocumentCreator
     }
 
     /// <summary>
+    /// Read every table in the document body as rows of cell text. Merged cells keep their text in the
+    /// first position, and a nested table is listed after the table that contains it.
+    /// </summary>
+    public List<List<List<string>>> ReadTables(string filePath)
+    {
+        if (IsFileEncrypted(filePath))
+            throw new InvalidOperationException("File is encrypted. Provide password to decrypt first.");
+
+        using var doc = WordprocessingDocument.Open(filePath, false);
+        var body = doc.MainDocumentPart?.Document?.Body;
+        if (body == null) return new List<List<List<string>>>();
+
+        // Word stores a text box twice, once as a fallback for older readers
+        return body.Descendants<Table>()
+            .Where(table => !table.Ancestors<AlternateContentFallback>().Any())
+            .Select(table => table.Elements().SelectMany(RowsOf).Where(row => row.TableRowProperties?.GetFirstChild<Deleted>() == null)
+                .Select(ReadTableRow).ToList())
+            .ToList();
+    }
+
+    // Rows and cells can be wrapped in content controls or custom XML
+    private static IEnumerable<TableRow> RowsOf(OpenXmlElement element) => element switch
+    {
+        TableRow row => new[] { row },
+        SdtRow sdt => (sdt.SdtContentRow?.Elements() ?? Enumerable.Empty<OpenXmlElement>()).SelectMany(RowsOf),
+        CustomXmlRow custom => custom.Elements().SelectMany(RowsOf),
+        _ => Enumerable.Empty<TableRow>()
+    };
+
+    private static IEnumerable<TableCell> CellsOf(OpenXmlElement element) => element switch
+    {
+        TableCell cell => new[] { cell },
+        SdtCell sdt => (sdt.SdtContentCell?.Elements() ?? Enumerable.Empty<OpenXmlElement>()).SelectMany(CellsOf),
+        CustomXmlCell custom => custom.Elements().SelectMany(CellsOf),
+        _ => Enumerable.Empty<TableCell>()
+    };
+
+    private static List<string> ReadTableRow(TableRow row)
+    {
+        var cells = new List<string>();
+        var rowProperties = row.TableRowProperties;
+        for (var i = 0; i < (rowProperties?.GetFirstChild<GridBefore>()?.Val?.Value ?? 0); i++)
+            cells.Add(string.Empty);
+
+        foreach (var cell in row.Elements().SelectMany(CellsOf))
+        {
+            var properties = cell.TableCellProperties;
+            var merge = properties?.VerticalMerge;
+            var continuesAbove = merge != null && (merge.Val == null || merge.Val.Value == MergedCellValues.Continue);
+            cells.Add(continuesAbove ? string.Empty : ReadCellText(cell));
+
+            for (var i = 1; i < (properties?.GridSpan?.Val?.Value ?? 1); i++)
+                cells.Add(string.Empty);
+        }
+
+        for (var i = 0; i < (rowProperties?.GetFirstChild<GridAfter>()?.Val?.Value ?? 0); i++)
+            cells.Add(string.Empty);
+
+        return cells;
+    }
+
+    private static string ReadCellText(TableCell cell)
+    {
+        // Leave out paragraphs of nested tables and of text boxes: they are not this cell's own text
+        var textBox = cell.Ancestors<TextBoxContent>().FirstOrDefault();
+        var paragraphs = cell.Descendants<Paragraph>()
+            .Where(p => p.Ancestors<TableCell>().First() == cell
+                        && p.Ancestors<TextBoxContent>().FirstOrDefault() == textBox);
+        var lines = paragraphs
+            // Word needs a paragraph after a nested table at the end of a cell; it is not text
+            .Where(p => !(p.PreviousSibling() is Table && p.NextSibling() == null && !p.HasChildren))
+            .Select(ReadParagraphText);
+        return string.Join("\n", lines);
+    }
+
+    private static string ReadParagraphText(Paragraph paragraph)
+    {
+        var text = new StringBuilder();
+        foreach (var element in paragraph.Descendants().Where(e => e.Ancestors<Paragraph>().First() == paragraph
+                                                          && !e.Ancestors<DeletedRun>().Any()
+                                                          && !e.Ancestors<MoveFromRun>().Any()))
+        {
+            switch (element)
+            {
+                case Text run:
+                    text.Append(run.Text);
+                    break;
+                case TabChar:
+                    text.Append('\t');
+                    break;
+                case CarriageReturn:
+                    text.Append('\n');
+                    break;
+                case Break lineBreak when lineBreak.Type == null || lineBreak.Type.Value == BreakValues.TextWrapping:
+                    text.Append('\n');
+                    break;
+            }
+        }
+
+        return text.ToString();
+    }
+
+    /// <summary>
     /// Check if the document has any protection
     /// </summary>
     public bool IsProtected(string filePath)
