@@ -374,6 +374,182 @@ public class PowerPointHandler : IDocumentHandler, IPasswordRemover, IDocumentCr
     }
 
     /// <summary>
+    /// Append the slides of every later presentation to a copy of the first, with their layouts, masters,
+    /// themes and images. Speaker notes of appended slides are not copied.
+    /// </summary>
+    public DocumentResult MergeDocuments(IEnumerable<string> inputPaths, string outputPath)
+    {
+        var paths = inputPaths?.ToList() ?? new List<string>();
+        if (paths.Count == 0) return DocumentResult.Fail("No input files provided.");
+
+        foreach (var path in paths)
+        {
+            var invalid = PathGuard.Check(path, outputPath);
+            if (invalid != null) return invalid;
+            if (!File.Exists(path)) return DocumentResult.Fail($"File not found: {path}");
+            if (Word.WordHandler.IsFileEncrypted(path))
+                return DocumentResult.Fail($"{Path.GetFileName(path)} is encrypted.");
+        }
+
+        var created = false;
+        try
+        {
+            // Check every later file before anything is written
+            var firstSize = SlideSizeOf(paths[0]);
+            foreach (var path in paths.Skip(1))
+            {
+                if (SlideSizeOf(path) != firstSize)
+                    return DocumentResult.Fail(
+                        $"{Path.GetFileName(path)} has a different slide size than {Path.GetFileName(paths[0])}.");
+                if (HasSlideLinks(path))
+                    return DocumentResult.Fail(
+                        $"{Path.GetFileName(path)} has a link or zoom to another slide, which would point at the wrong slide after merging.");
+            }
+
+            File.Copy(paths[0], outputPath, true);
+            created = true;
+            var notesSkipped = false;
+            using (var target = PresentationDocument.Open(outputPath, true))
+            {
+                var targetPart = target.PresentationPart!;
+                var presentation = targetPart.Presentation!;
+                RemoveSections(presentation);
+                presentation.SlideIdList ??= new SlideIdList();
+
+                foreach (var path in paths.Skip(1))
+                {
+                    using var source = PresentationDocument.Open(path, false);
+                    notesSkipped |= AppendSlides(source.PresentationPart!, targetPart);
+                }
+
+                presentation.Save();
+                if (target.ThumbnailPart != null) target.DeletePart(target.ThumbnailPart);
+                if (target.ExtendedFilePropertiesPart != null) target.DeletePart(target.ExtendedFilePropertiesPart);
+            }
+
+            var message = $"Merged {paths.Count} presentations into {GetSlideCount(outputPath)} slides.";
+            if (notesSkipped) message += " Speaker notes of appended slides were not copied.";
+            return DocumentResult.Ok(message, outputPath);
+        }
+        catch (Exception ex)
+        {
+            if (created && File.Exists(outputPath)) File.Delete(outputPath);
+            return DocumentResult.Fail($"Failed to merge presentations: {ex.Message}");
+        }
+    }
+
+    private static (long Width, long Height) SlideSizeOf(string path)
+    {
+        using var doc = PresentationDocument.Open(path, false);
+        var size = doc.PresentationPart?.Presentation?.SlideSize;
+        return (size?.Cx?.Value ?? 0, size?.Cy?.Value ?? 0);
+    }
+
+    private static bool HasSlideLinks(string path)
+    {
+        using var doc = PresentationDocument.Open(path, false);
+        return doc.PresentationPart!.SlideParts.Any(slide =>
+            slide.Slide!.Descendants<Drawing.HyperlinkOnClick>()
+                .Any(h => h.Action?.Value?.Contains("ppaction://hlinksldjump", StringComparison.Ordinal) == true
+                          || h.Action?.Value?.Contains("ppaction://hlinkshowjump", StringComparison.Ordinal) == true)
+            || slide.Slide.Descendants().Any(e => e.LocalName is "sldZmObj" or "sectionZmObj"));
+    }
+
+    // Slides added after the last section would belong to no section
+    private static void RemoveSections(Presentation presentation)
+    {
+        foreach (var extension in presentation.PresentationExtensionList?.Elements<PresentationExtension>().ToList()
+                                  ?? new List<PresentationExtension>())
+        {
+            if (extension.Descendants<DocumentFormat.OpenXml.Office2010.PowerPoint.SectionList>().Any())
+                extension.Remove();
+        }
+    }
+
+    // Returns true when a slide had speaker notes that were left behind
+    private static bool AppendSlides(PresentationPart source, PresentationPart target)
+    {
+        var notesSkipped = false;
+        var presentation = target.Presentation!;
+
+        // Copy each master once, with its layouts and theme. Layout parts keep their relationship ids.
+        var copiedMasters = new Dictionary<SlideMasterPart, SlideMasterPart>();
+        foreach (var master in source.SlideMasterParts)
+        {
+            var copy = target.AddPart(master);
+            copiedMasters[master] = copy;
+
+            var masterIds = presentation.SlideMasterIdList ??= new SlideMasterIdList();
+            var layoutIds = copy.SlideMaster!.SlideLayoutIdList!.Elements<SlideLayoutId>().ToList();
+            var used = UsedLayoutAndMasterIds(presentation);
+            var next = Math.Max(used.DefaultIfEmpty(2147483647u).Max() + 1, 2147483648u);
+            var masterEntry = new SlideMasterId { Id = next++, RelationshipId = target.GetIdOfPart(copy) };
+            foreach (var layoutId in layoutIds) layoutId.Id = next++;
+            masterIds.Append(masterEntry);
+            copy.SlideMaster.Save();
+        }
+
+        var slideIds = presentation.SlideIdList!;
+        foreach (var sourceId in source.Presentation!.SlideIdList!.Elements<SlideId>())
+        {
+            var sourceSlide = (SlidePart)source.GetPartById(sourceId.RelationshipId!);
+            var slide = target.AddNewPart<SlidePart>();
+            using (var stream = sourceSlide.GetStream())
+                slide.FeedData(stream);
+
+            foreach (var pair in sourceSlide.Parts)
+            {
+                if (pair.OpenXmlPart is NotesSlidePart)
+                {
+                    notesSkipped = true;
+                    continue;
+                }
+
+                if (pair.OpenXmlPart is SlideLayoutPart layout)
+                {
+                    // The copied master keeps the relationship ids of its layouts
+                    var sourceMaster = layout.SlideMasterPart!;
+                    var copiedMaster = copiedMasters[sourceMaster];
+                    slide.AddPart(copiedMaster.GetPartById(sourceMaster.GetIdOfPart(layout)), pair.RelationshipId);
+                    continue;
+                }
+
+                slide.AddPart(pair.OpenXmlPart, pair.RelationshipId);
+            }
+
+            foreach (var data in sourceSlide.DataPartReferenceRelationships)
+            {
+                if (data.DataPart is not MediaDataPart media) continue;
+                switch (data)
+                {
+                    case AudioReferenceRelationship:
+                        slide.AddAudioReferenceRelationship(media, data.Id);
+                        break;
+                    case VideoReferenceRelationship:
+                        slide.AddVideoReferenceRelationship(media, data.Id);
+                        break;
+                    default:
+                        slide.AddMediaReferenceRelationship(media, data.Id);
+                        break;
+                }
+            }
+            foreach (var link in sourceSlide.HyperlinkRelationships)
+                slide.AddHyperlinkRelationship(link.Uri, link.IsExternal, link.Id);
+            foreach (var external in sourceSlide.ExternalRelationships)
+                slide.AddExternalRelationship(external.RelationshipType, external.Uri, external.Id);
+
+            var newId = Math.Max(slideIds.Elements<SlideId>().Select(s => s.Id!.Value).DefaultIfEmpty(255u).Max() + 1, 256u);
+            slideIds.Append(new SlideId { Id = newId, RelationshipId = target.GetIdOfPart(slide) });
+        }
+
+        return notesSkipped;
+    }
+
+    private static IEnumerable<uint> UsedLayoutAndMasterIds(Presentation presentation) =>
+        presentation.SlideMasterIdList!.Elements<SlideMasterId>().Select(m => m.Id!.Value)
+            .Concat(presentation.Descendants<SlideLayoutId>().Select(l => l.Id!.Value));
+
+    /// <summary>
     /// Read every table on the slides as rows of cell text, in slide order. Merged cells keep their text
     /// in the first position.
     /// </summary>

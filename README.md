@@ -18,7 +18,7 @@ Created by **Heera Sharma**.
 | Remove passwords | Edit restrictions only¹ | Edit restrictions only¹ | Edit restrictions only¹ | N/A | Yes² |
 | Remove edit restrictions | Yes | Yes | Yes | N/A | N/A |
 | Find & Replace | Yes | Yes | Yes | Yes | — |
-| Merge documents | Yes | — | — | — | Yes |
+| Merge documents | Yes | Yes | Yes | Yes | Yes |
 | Extract pages | — | By sheet | By slide | By row range | Yes |
 | Read cell/sheet data | Tables | Yes | Tables | Yes | — |
 | Convert formats | — | XLSX to CSV | — | CSV to XLSX | — |
@@ -29,7 +29,8 @@ Created by **Heera Sharma**.
 ² PDF protection removal needs the owner password.  
 Find & Replace leaves Excel table header cells unchanged, and CSV/TSV files must be UTF-8 or UTF-16.  
 Extraction is refused when removed content would stay in the new file, for example a chart or pivot table built on a removed sheet. It has not yet been checked against files opened in Microsoft Office.  
-Reading tables from Word covers the document body (including text boxes in it), not headers or footers.
+Reading tables from Word covers the document body (including text boxes in it), not headers or footers.  
+Merging CSV files needs the same header row in every file. Merging Excel files keeps values, formulas, number formats and merged cells, but not fonts, fills, borders, charts, images or defined names of later files, and a sheet name that is already used gets a suffix such as `Sheet1 (2)`. Merging PowerPoint files needs the same slide size and does not copy speaker notes or sections. Merging is not yet checked against files saved by Microsoft Office.
 
 ---
 
@@ -128,6 +129,7 @@ List<string> sheets = engine.Excel.GetSheetNames("file.xlsx");
 // Text cells only: formulas, numbers, dates and table headers are not changed
 engine.Excel.FindAndReplace("in.xlsx", "out.xlsx", "old text", "new text");
 engine.Excel.ExtractSheets("book.xlsx", "summary.xlsx", new[] { "Summary" });
+engine.Excel.MergeDocuments(new[] { "a.xlsx", "b.xlsx" }, "all.xlsx"); // each sheet becomes a sheet
 ```
 
 #### PowerPoint (PPTX)
@@ -146,6 +148,7 @@ List<List<List<string>>> deckTables = engine.PowerPoint.ReadTables("deck.pptx");
 // Slides and speaker notes
 engine.PowerPoint.FindAndReplace("in.pptx", "out.pptx", "old text", "new text");
 engine.PowerPoint.ExtractSlides("deck.pptx", "part.pptx", startSlide: 2, endSlide: 4);
+engine.PowerPoint.MergeDocuments(new[] { "a.pptx", "b.pptx" }, "deck.pptx"); // slides keep their layouts
 ```
 
 #### PDF
@@ -190,6 +193,7 @@ var filtered = engine.Csv.FilterRecords("file.csv", "Age", v => int.Parse(v) > 2
 
 string delimiter = engine.Csv.DetectDelimiter("unknown.csv");
 engine.Csv.ConvertDelimiter("file.csv", "file.tsv", ",", "\t");
+engine.Csv.MergeDocuments(new[] { "jan.csv", "feb.csv" }, "year.csv"); // same header in every file
 
 // Every field, including the header. The file must be UTF-8 or UTF-16
 engine.Csv.FindAndReplace("in.csv", "out.csv", "old text", "new text");
