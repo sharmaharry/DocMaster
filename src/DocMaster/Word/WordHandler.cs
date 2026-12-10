@@ -355,14 +355,36 @@ public class WordHandler : IDocumentHandler, IPasswordRemover, IDocumentCreator
         // Word stores a text box twice, once as a fallback for older readers
         return body.Descendants<Table>()
             .Where(table => !table.Ancestors<AlternateContentFallback>().Any())
-            .Select(table => table.Elements<TableRow>().Select(ReadTableRow).ToList())
+            .Select(table => table.Elements().SelectMany(RowsOf).Where(row => row.TableRowProperties?.GetFirstChild<Deleted>() == null)
+                .Select(ReadTableRow).ToList())
             .ToList();
     }
+
+    // Rows and cells can be wrapped in content controls or custom XML
+    private static IEnumerable<TableRow> RowsOf(OpenXmlElement element) => element switch
+    {
+        TableRow row => new[] { row },
+        SdtRow sdt => (sdt.SdtContentRow?.Elements() ?? Enumerable.Empty<OpenXmlElement>()).SelectMany(RowsOf),
+        CustomXmlRow custom => custom.Elements().SelectMany(RowsOf),
+        _ => Enumerable.Empty<TableRow>()
+    };
+
+    private static IEnumerable<TableCell> CellsOf(OpenXmlElement element) => element switch
+    {
+        TableCell cell => new[] { cell },
+        SdtCell sdt => (sdt.SdtContentCell?.Elements() ?? Enumerable.Empty<OpenXmlElement>()).SelectMany(CellsOf),
+        CustomXmlCell custom => custom.Elements().SelectMany(CellsOf),
+        _ => Enumerable.Empty<TableCell>()
+    };
 
     private static List<string> ReadTableRow(TableRow row)
     {
         var cells = new List<string>();
-        foreach (var cell in row.Elements<TableCell>())
+        var rowProperties = row.TableRowProperties;
+        for (var i = 0; i < (rowProperties?.GetFirstChild<GridBefore>()?.Val?.Value ?? 0); i++)
+            cells.Add(string.Empty);
+
+        foreach (var cell in row.Elements().SelectMany(CellsOf))
         {
             var properties = cell.TableCellProperties;
             var merge = properties?.VerticalMerge;
@@ -372,6 +394,9 @@ public class WordHandler : IDocumentHandler, IPasswordRemover, IDocumentCreator
             for (var i = 1; i < (properties?.GridSpan?.Val?.Value ?? 1); i++)
                 cells.Add(string.Empty);
         }
+
+        for (var i = 0; i < (rowProperties?.GetFirstChild<GridAfter>()?.Val?.Value ?? 0); i++)
+            cells.Add(string.Empty);
 
         return cells;
     }
@@ -393,7 +418,9 @@ public class WordHandler : IDocumentHandler, IPasswordRemover, IDocumentCreator
     private static string ReadParagraphText(Paragraph paragraph)
     {
         var text = new StringBuilder();
-        foreach (var element in paragraph.Descendants().Where(e => e.Ancestors<Paragraph>().First() == paragraph))
+        foreach (var element in paragraph.Descendants().Where(e => e.Ancestors<Paragraph>().First() == paragraph
+                                                          && !e.Ancestors<DeletedRun>().Any()
+                                                          && !e.Ancestors<MoveFromRun>().Any()))
         {
             switch (element)
             {

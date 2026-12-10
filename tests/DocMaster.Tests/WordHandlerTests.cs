@@ -407,4 +407,63 @@ public class WordHandlerTests : IDisposable
 
         Assert.Throws<InvalidOperationException>(() => _handler.ReadTables(path));
     }
+
+    [Fact]
+    public void ReadTables_RowsAndCellsInsideContentControls_AreKept()
+    {
+        var rowControl = new DocumentFormat.OpenXml.Wordprocessing.SdtRow(
+            new DocumentFormat.OpenXml.Wordprocessing.SdtContentRow(DocRow(DocCell("data1"), DocCell("data2"))));
+        var cellControl = new DocumentFormat.OpenXml.Wordprocessing.TableRow(
+            DocCell("a"),
+            new DocumentFormat.OpenXml.Wordprocessing.SdtCell(
+                new DocumentFormat.OpenXml.Wordprocessing.SdtContentCell(DocCell("b"))));
+        var path = CreateDocxWithBlocks("controls.docx",
+            new DocumentFormat.OpenXml.Wordprocessing.Table(DocRow(DocCell("H1"), DocCell("H2")), rowControl, cellControl));
+
+        var table = _handler.ReadTables(path).Single();
+
+        Assert.Equal(new[] { "H1", "H2" }, table[0]);
+        Assert.Equal(new[] { "data1", "data2" }, table[1]);
+        Assert.Equal(new[] { "a", "b" }, table[2]);
+    }
+
+    [Fact]
+    public void ReadTables_RowsThatStartOrEndPartWayAcrossTheGrid_AreAligned()
+    {
+        var startsLate = DocRow(DocCell("onlyB"));
+        startsLate.PrependChild(new DocumentFormat.OpenXml.Wordprocessing.TableRowProperties(
+            new DocumentFormat.OpenXml.Wordprocessing.GridBefore { Val = 1 }));
+        var endsEarly = DocRow(DocCell("onlyA"));
+        endsEarly.PrependChild(new DocumentFormat.OpenXml.Wordprocessing.TableRowProperties(
+            new DocumentFormat.OpenXml.Wordprocessing.GridAfter { Val = 1 }));
+        var path = CreateDocxWithBlocks("grid.docx",
+            DocTable(DocRow(DocCell("A"), DocCell("B")), startsLate, endsEarly));
+
+        var table = _handler.ReadTables(path).Single();
+
+        Assert.Equal(new[] { "A", "B" }, table[0]);
+        Assert.Equal(new[] { "", "onlyB" }, table[1]);
+        Assert.Equal(new[] { "onlyA", "" }, table[2]);
+    }
+
+    [Fact]
+    public void ReadTables_DeletedTabsBreaksAndRows_AreLeftOut()
+    {
+        var cell = new DocumentFormat.OpenXml.Wordprocessing.TableCell(
+            new DocumentFormat.OpenXml.Wordprocessing.Paragraph(
+                Run("keep"),
+                new DocumentFormat.OpenXml.Wordprocessing.DeletedRun(
+                    new DocumentFormat.OpenXml.Wordprocessing.Run(
+                        new DocumentFormat.OpenXml.Wordprocessing.TabChar(),
+                        new DocumentFormat.OpenXml.Wordprocessing.DeletedText("gone"),
+                        new DocumentFormat.OpenXml.Wordprocessing.Break()))));
+        var deletedRow = DocRow(DocCell("removed"));
+        deletedRow.PrependChild(new DocumentFormat.OpenXml.Wordprocessing.TableRowProperties(
+            new DocumentFormat.OpenXml.Wordprocessing.Deleted { Id = "7", Author = "someone" }));
+        var path = CreateDocxWithBlocks("deleted.docx", DocTable(DocRow(cell), deletedRow));
+
+        var table = _handler.ReadTables(path).Single();
+
+        Assert.Equal("keep", Assert.Single(table).Single());
+    }
 }
