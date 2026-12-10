@@ -526,9 +526,16 @@ public class ExcelHandler : IDocumentHandler, IPasswordRemover, IDocumentCreator
         if (!Path.GetExtension(outputPath).Equals(Path.GetExtension(paths[0]), StringComparison.OrdinalIgnoreCase))
             return DocumentResult.Fail("The output must have the same extension as the first input.");
 
-        var created = false;
+        var temp = $"{outputPath}.{Guid.NewGuid():N}.tmp";
         try
         {
+            var firstDateSystem = ReadsDate1904(paths[0]);
+            foreach (var path in paths.Skip(1))
+            {
+                var blocker = FindMergeBlocker(path, firstDateSystem);
+                if (blocker != null) return DocumentResult.Fail($"{Path.GetFileName(path)}: {blocker}");
+            }
+
             // Decide every sheet name and check formulas before anything is written
             var taken = new HashSet<string>(GetSheetNames(paths[0]), StringComparer.OrdinalIgnoreCase);
             var plan = new List<(string Path, List<(string Source, string Target)> Sheets)>();
@@ -549,10 +556,10 @@ public class ExcelHandler : IDocumentHandler, IPasswordRemover, IDocumentCreator
                 plan.Add((path, sheets));
             }
 
-            File.Copy(paths[0], outputPath, true);
-            created = true;
+            // Work on a temporary copy, so a failure never touches a file that is already at the output path
+            File.Copy(paths[0], temp, true);
             var dropped = new SortedSet<string>();
-            using (var target = SpreadsheetDocument.Open(outputPath, true))
+            using (var target = SpreadsheetDocument.Open(temp, true))
             {
                 var targetBook = target.WorkbookPart!;
                 var styles = new NumberFormatCopier(targetBook);
@@ -570,17 +577,61 @@ public class ExcelHandler : IDocumentHandler, IPasswordRemover, IDocumentCreator
                 targetBook.Workbook.Save();
             }
 
-            var message = $"Merged {paths.Count} workbooks into {GetSheetNames(outputPath).Count} sheets.";
+            var message = $"Merged {paths.Count} workbooks into {GetSheetNames(temp).Count} sheets.";
             if (dropped.Count > 0)
                 message += $" Not copied from later files: {string.Join(", ", dropped)}.";
+            File.Move(temp, outputPath, true);
             return DocumentResult.Ok(message, outputPath);
         }
         catch (Exception ex)
         {
-            if (created && File.Exists(outputPath)) File.Delete(outputPath);
             return DocumentResult.Fail($"Failed to merge workbooks: {ex.Message}");
         }
+        finally
+        {
+            if (File.Exists(temp)) File.Delete(temp);
+        }
     }
+
+    private static bool ReadsDate1904(string path)
+    {
+        using var doc = SpreadsheetDocument.Open(path, false);
+        return doc.WorkbookPart!.Workbook!.WorkbookProperties?.Date1904?.Value == true;
+    }
+
+    // Things in a later workbook that cannot be copied without changing what it means
+    private static string? FindMergeBlocker(string path, bool firstDateSystem)
+    {
+        using var doc = SpreadsheetDocument.Open(path, false);
+        var book = doc.WorkbookPart!;
+        if (book.Workbook!.Sheets!.Elements<Sheet>().Any(s => book.GetPartById(s.Id!.Value!) is not WorksheetPart))
+            return "it has a chart sheet or macro sheet, which cannot be merged. Move the chart onto a worksheet first.";
+        if ((book.Workbook.WorkbookProperties?.Date1904?.Value == true) != firstDateSystem)
+            return "it uses a different date system than the first workbook (1900 against 1904), so its dates would shift by four years.";
+
+        var names = book.Workbook.DefinedNames?.Elements<DefinedName>().Select(n => n.Name?.Value)
+            .Where(n => !string.IsNullOrEmpty(n) && !n!.StartsWith("_xlnm", StringComparison.Ordinal)).ToList()
+            ?? new List<string?>();
+        foreach (var formula in book.WorksheetParts.SelectMany(p => p.Worksheet!.Descendants<CellFormula>())
+                     .Select(f => f.Text))
+        {
+            if (formula.Contains('['))
+                return "a formula uses a table or an external link, which would point at the wrong data after merging.";
+            var name = names.FirstOrDefault(n => Regex.IsMatch(formula, $@"(?<![w.]){Regex.Escape(n!)}(?![w.(])"));
+            if (name != null)
+                return $"a formula uses the defined name '{name}', which is not copied.";
+        }
+
+        return null;
+    }
+
+    // The text of a string item. Its InnerText would also include phonetic guides (furigana).
+    private static string ReadText(OpenXmlElement item) => string.Concat(item.Elements().SelectMany(e => e switch
+    {
+        Text text => new[] { text.Text },
+        Run run => new[] { run.Text?.Text ?? string.Empty },
+        _ => Array.Empty<string>()
+    }));
 
     private static string UniqueSheetName(string name, HashSet<string> taken)
     {
@@ -621,6 +672,11 @@ public class ExcelHandler : IDocumentHandler, IPasswordRemover, IDocumentCreator
             if (sourcePart.TableDefinitionParts.Any()) dropped.Add("tables");
             if (worksheet.Elements<ConditionalFormatting>().Any()) dropped.Add("conditional formatting");
             if (worksheet.Elements<DataValidations>().Any()) dropped.Add("data validation");
+            if (worksheet.Elements<Hyperlinks>().Any()) dropped.Add("hyperlinks");
+            if (sourcePart.WorksheetCommentsPart != null) dropped.Add("comments");
+            if (worksheet.Elements<SheetProtection>().Any()) dropped.Add("sheet protection");
+            if (worksheet.Elements<AutoFilter>().Any()) dropped.Add("filters");
+            if (worksheet.Elements<WorksheetExtensionList>().Any()) dropped.Add("extended formatting such as sparklines");
 
             var data = (SheetData)worksheet.GetFirstChild<SheetData>()!.CloneNode(true);
             foreach (var row in data.Elements<Row>())
@@ -632,7 +688,16 @@ public class ExcelHandler : IDocumentHandler, IPasswordRemover, IDocumentCreator
             }
 
             var part = target.AddNewPart<WorksheetPart>();
-            part.Worksheet = new Worksheet(data);
+            part.Worksheet = new Worksheet();
+            var columns = worksheet.GetFirstChild<Columns>();
+            if (columns != null)
+            {
+                var copy = (Columns)columns.CloneNode(true);
+                foreach (var column in copy.Elements<Column>()) column.Style = null;
+                part.Worksheet.Append(copy);
+            }
+
+            part.Worksheet.Append(data);
             var merges = worksheet.GetFirstChild<MergeCells>();
             if (merges != null) part.Worksheet.Append(merges.CloneNode(true));
             part.Worksheet.Save();
@@ -641,11 +706,13 @@ public class ExcelHandler : IDocumentHandler, IPasswordRemover, IDocumentCreator
             {
                 Id = target.GetIdOfPart(part),
                 SheetId = nextId++,
-                Name = targetName
+                Name = targetName,
+                State = sourceSheet.State?.Value
             });
         }
 
         if (source.PivotTableCacheDefinitionParts.Any()) dropped.Add("pivot tables");
+        if (source.GetPartsOfType<VbaProjectPart>().Any()) dropped.Add("macros");
     }
 
     private static void ConvertCell(Cell cell, List<SharedStringItem> strings, Stylesheet? sourceStyles,
@@ -654,7 +721,7 @@ public class ExcelHandler : IDocumentHandler, IPasswordRemover, IDocumentCreator
         if (cell.DataType?.Value == CellValues.SharedString)
         {
             var text = int.TryParse(cell.CellValue?.Text, out var index) && index >= 0 && index < strings.Count
-                ? strings[index].InnerText
+                ? ReadText(strings[index])
                 : string.Empty;
             cell.DataType = CellValues.InlineString;
             cell.CellValue = null;
@@ -1029,7 +1096,7 @@ public class ExcelHandler : IDocumentHandler, IPasswordRemover, IDocumentCreator
     private string GetCellValueInternal(Cell cell, SharedStringTable? sharedStrings)
     {
         if (cell.DataType?.Value == CellValues.InlineString && cell.InlineString != null)
-            return cell.InlineString.InnerText;
+            return ReadText(cell.InlineString);
 
         var value = cell.CellValue?.Text ?? "";
         if (cell.DataType?.Value == CellValues.SharedString && sharedStrings != null)
@@ -1037,7 +1104,7 @@ public class ExcelHandler : IDocumentHandler, IPasswordRemover, IDocumentCreator
             if (int.TryParse(value, out int index))
             {
                 var item = sharedStrings.ElementAt(index);
-                return item.InnerText;
+                return ReadText(item);
             }
         }
         return value;

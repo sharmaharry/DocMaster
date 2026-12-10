@@ -391,7 +391,7 @@ public class PowerPointHandler : IDocumentHandler, IPasswordRemover, IDocumentCr
                 return DocumentResult.Fail($"{Path.GetFileName(path)} is encrypted.");
         }
 
-        var created = false;
+        var temp = $"{outputPath}.{Guid.NewGuid():N}.tmp";
         try
         {
             // Check every later file before anything is written
@@ -406,10 +406,10 @@ public class PowerPointHandler : IDocumentHandler, IPasswordRemover, IDocumentCr
                         $"{Path.GetFileName(path)} has a link or zoom to another slide, which would point at the wrong slide after merging.");
             }
 
-            File.Copy(paths[0], outputPath, true);
-            created = true;
+            // Work on a temporary copy, so a failure never touches a file that is already at the output path
+            File.Copy(paths[0], temp, true);
             var notesSkipped = false;
-            using (var target = PresentationDocument.Open(outputPath, true))
+            using (var target = PresentationDocument.Open(temp, true))
             {
                 var targetPart = target.PresentationPart!;
                 var presentation = targetPart.Presentation!;
@@ -427,14 +427,18 @@ public class PowerPointHandler : IDocumentHandler, IPasswordRemover, IDocumentCr
                 if (target.ExtendedFilePropertiesPart != null) target.DeletePart(target.ExtendedFilePropertiesPart);
             }
 
-            var message = $"Merged {paths.Count} presentations into {GetSlideCount(outputPath)} slides.";
+            var message = $"Merged {paths.Count} presentations into {GetSlideCount(temp)} slides.";
             if (notesSkipped) message += " Speaker notes of appended slides were not copied.";
+            File.Move(temp, outputPath, true);
             return DocumentResult.Ok(message, outputPath);
         }
         catch (Exception ex)
         {
-            if (created && File.Exists(outputPath)) File.Delete(outputPath);
             return DocumentResult.Fail($"Failed to merge presentations: {ex.Message}");
+        }
+        finally
+        {
+            if (File.Exists(temp)) File.Delete(temp);
         }
     }
 
@@ -473,6 +477,7 @@ public class PowerPointHandler : IDocumentHandler, IPasswordRemover, IDocumentCr
         var presentation = target.Presentation!;
 
         // Copy each master once, with its layouts and theme. Layout parts keep their relationship ids.
+        var copiedMedia = new Dictionary<MediaDataPart, MediaDataPart>();
         var copiedMasters = new Dictionary<SlideMasterPart, SlideMasterPart>();
         foreach (var master in source.SlideMasterParts)
         {
@@ -481,7 +486,7 @@ public class PowerPointHandler : IDocumentHandler, IPasswordRemover, IDocumentCr
 
             var masterIds = presentation.SlideMasterIdList ??= new SlideMasterIdList();
             var layoutIds = copy.SlideMaster!.SlideLayoutIdList!.Elements<SlideLayoutId>().ToList();
-            var used = UsedLayoutAndMasterIds(presentation);
+            var used = UsedLayoutAndMasterIds(target);
             var next = Math.Max(used.DefaultIfEmpty(2147483647u).Max() + 1, 2147483648u);
             var masterEntry = new SlideMasterId { Id = next++, RelationshipId = target.GetIdOfPart(copy) };
             foreach (var layoutId in layoutIds) layoutId.Id = next++;
@@ -519,7 +524,17 @@ public class PowerPointHandler : IDocumentHandler, IPasswordRemover, IDocumentCr
 
             foreach (var data in sourceSlide.DataPartReferenceRelationships)
             {
-                if (data.DataPart is not MediaDataPart media) continue;
+                if (data.DataPart is not MediaDataPart sourceMedia) continue;
+                if (!copiedMedia.TryGetValue(sourceMedia, out var media))
+                {
+                    media = ((PresentationDocument)target.OpenXmlPackage)
+                        .CreateMediaDataPart(sourceMedia.ContentType, Path.GetExtension(sourceMedia.Uri.ToString()));
+                    using var from = sourceMedia.GetStream();
+                    using var to = media.GetStream(FileMode.Create);
+                    from.CopyTo(to);
+                    copiedMedia[sourceMedia] = media;
+                }
+
                 switch (data)
                 {
                     case AudioReferenceRelationship:
@@ -545,9 +560,12 @@ public class PowerPointHandler : IDocumentHandler, IPasswordRemover, IDocumentCr
         return notesSkipped;
     }
 
-    private static IEnumerable<uint> UsedLayoutAndMasterIds(Presentation presentation) =>
-        presentation.SlideMasterIdList!.Elements<SlideMasterId>().Select(m => m.Id!.Value)
-            .Concat(presentation.Descendants<SlideLayoutId>().Select(l => l.Id!.Value));
+    // Master and layout ids share one number space. Layout ids are stored in the master parts.
+    private static IEnumerable<uint> UsedLayoutAndMasterIds(PresentationPart part) =>
+        part.Presentation!.SlideMasterIdList!.Elements<SlideMasterId>().Select(m => m.Id!.Value)
+            .Concat(part.SlideMasterParts.SelectMany(m =>
+                m.SlideMaster!.SlideLayoutIdList?.Elements<SlideLayoutId>().Select(l => l.Id!.Value)
+                ?? Enumerable.Empty<uint>()));
 
     /// <summary>
     /// Read every table on the slides as rows of cell text, in slide order. Merged cells keep their text

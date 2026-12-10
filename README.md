@@ -30,7 +30,7 @@ Created by **Heera Sharma**.
 Find & Replace leaves Excel table header cells unchanged, and CSV/TSV files must be UTF-8 or UTF-16.  
 Extraction is refused when removed content would stay in the new file, for example a chart or pivot table built on a removed sheet. It has not yet been checked against files opened in Microsoft Office.  
 Reading tables from Word covers the document body (including text boxes in it), not headers or footers.  
-Merging CSV files needs the same header row in every file. Merging Excel files keeps values, formulas, number formats and merged cells, but not fonts, fills, borders, charts, images or defined names of later files, and a sheet name that is already used gets a suffix such as `Sheet1 (2)`. Merging PowerPoint files needs the same slide size and does not copy speaker notes or sections. Merging is not yet checked against files saved by Microsoft Office.
+Merging CSV files needs the same header row in every file. Merging Excel files keeps values, formulas, number formats, merged cells, column widths and hidden sheets, but not fonts, fills, borders, charts, images, tables, hyperlinks, comments or defined names of later files (the result message lists what was left out), and a sheet name that is already used gets a suffix such as `Sheet1 (2)`. It refuses later files with chart sheets, a different date system, or formulas that use tables, external links or defined names. Merging PowerPoint files needs the same slide size and does not copy speaker notes or sections. Merging is not yet checked against files saved by Microsoft Office.
 
 ---
 

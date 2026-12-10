@@ -674,4 +674,153 @@ public class ExcelHandlerTests : IDisposable
         Assert.False(result.Success);
         Assert.Contains("encrypted", result.Message, StringComparison.OrdinalIgnoreCase);
     }
+
+    [Fact]
+    public void MergeDocuments_PhoneticGuideTextIsNotWrittenIntoTheValue()
+    {
+        var a = MakeBook("a.xlsx", ("One", new[] { new[] { "1" } }));
+        var b = MakeBook("b.xlsx", ("Two", new[] { new[] { "x" } }));
+        using (var doc = DocumentFormat.OpenXml.Packaging.SpreadsheetDocument.Open(b, true))
+        {
+            var workbookPart = doc.WorkbookPart!;
+            var strings = workbookPart.AddNewPart<DocumentFormat.OpenXml.Packaging.SharedStringTablePart>();
+            strings.SharedStringTable = new DocumentFormat.OpenXml.Spreadsheet.SharedStringTable(
+                new DocumentFormat.OpenXml.Spreadsheet.SharedStringItem(
+                    new DocumentFormat.OpenXml.Spreadsheet.Text("東京"),
+                    new DocumentFormat.OpenXml.Spreadsheet.PhoneticRun(
+                        new DocumentFormat.OpenXml.Spreadsheet.Text("トウキョウ"))
+                    { BaseTextStartIndex = 0, EndingBaseIndex = 2 }));
+            var cell = workbookPart.WorksheetParts.First().Worksheet!
+                .Descendants<DocumentFormat.OpenXml.Spreadsheet.Cell>().First();
+            cell.DataType = DocumentFormat.OpenXml.Spreadsheet.CellValues.SharedString;
+            cell.CellValue = new DocumentFormat.OpenXml.Spreadsheet.CellValue("0");
+        }
+
+        Assert.Equal("東京", _handler.GetCellValue(b, "Two", "A1"));
+        var output = Path.Combine(_testDir, "merged.xlsx");
+        Assert.True(_handler.MergeDocuments(new[] { a, b }, output).Success);
+        Assert.Equal("東京", _handler.GetCellValue(output, "Two", "A1"));
+    }
+
+    [Fact]
+    public void MergeDocuments_ChartSheet_FailsAndKeepsAnExistingOutputFile()
+    {
+        var a = MakeBook("a.xlsx", ("One", new[] { new[] { "1" } }));
+        var b = MakeBook("b.xlsx", ("Two", new[] { new[] { "2" } }));
+        using (var doc = DocumentFormat.OpenXml.Packaging.SpreadsheetDocument.Open(b, true))
+        {
+            var workbookPart = doc.WorkbookPart!;
+            var chartSheet = workbookPart.AddNewPart<DocumentFormat.OpenXml.Packaging.ChartsheetPart>();
+            chartSheet.Chartsheet = new DocumentFormat.OpenXml.Spreadsheet.Chartsheet();
+            workbookPart.Workbook!.Sheets!.Append(new DocumentFormat.OpenXml.Spreadsheet.Sheet
+            {
+                Id = workbookPart.GetIdOfPart(chartSheet), SheetId = 9, Name = "Chart"
+            });
+        }
+
+        var output = Path.Combine(_testDir, "merged.xlsx");
+        File.WriteAllText(output, "precious");
+        var result = _handler.MergeDocuments(new[] { a, b }, output);
+
+        Assert.False(result.Success);
+        Assert.Contains("chart", result.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal("precious", File.ReadAllText(output));
+    }
+
+    [Fact]
+    public void MergeDocuments_ReplacesAnExistingOutputAndLeavesNoTemporaryFiles()
+    {
+        var a = MakeBook("a.xlsx", ("One", new[] { new[] { "1" } }));
+        var b = MakeBook("b.xlsx", ("Two", new[] { new[] { "2" } }));
+        var output = Path.Combine(_testDir, "merged.xlsx");
+        File.WriteAllText(output, "old");
+
+        Assert.True(_handler.MergeDocuments(new[] { a, b }, output).Success);
+
+        Assert.Equal(2, _handler.GetSheetNames(output).Count);
+        Assert.Equal(new[] { "a.xlsx", "b.xlsx", "merged.xlsx" },
+            Directory.GetFiles(_testDir).Select(Path.GetFileName).OrderBy(n => n).ToArray());
+    }
+
+    [Fact]
+    public void MergeDocuments_DifferentDateSystems_Fails()
+    {
+        var a = MakeBook("a.xlsx", ("One", new[] { new[] { "1" } }));
+        var b = MakeBook("b.xlsx", ("Two", new[] { new[] { "2" } }));
+        using (var doc = DocumentFormat.OpenXml.Packaging.SpreadsheetDocument.Open(b, true))
+            doc.WorkbookPart!.Workbook!.WorkbookProperties =
+                new DocumentFormat.OpenXml.Spreadsheet.WorkbookProperties { Date1904 = true };
+        // WorkbookProperties must come before Sheets
+        using (var doc = DocumentFormat.OpenXml.Packaging.SpreadsheetDocument.Open(b, true))
+        {
+            var workbook = doc.WorkbookPart!.Workbook!;
+            var properties = workbook.WorkbookProperties!;
+            properties.Remove();
+            workbook.InsertAt(properties, 0);
+        }
+
+        var output = Path.Combine(_testDir, "merged.xlsx");
+        var result = _handler.MergeDocuments(new[] { a, b }, output);
+
+        Assert.False(result.Success);
+        Assert.Contains("date", result.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.False(File.Exists(output));
+    }
+
+    [Theory]
+    [InlineData("SUM(Table1[Amount])")]
+    [InlineData("'[1]Sheet1'!A1")]
+    [InlineData("TaxRate*2")]
+    public void MergeDocuments_FormulaThatNeedsTablesNamesOrExternalLinks_Fails(string formula)
+    {
+        var a = MakeBook("a.xlsx", ("One", new[] { new[] { "1" } }));
+        var b = MakeBook("b.xlsx", ("Two", new[] { new[] { "2" } }));
+        using (var doc = DocumentFormat.OpenXml.Packaging.SpreadsheetDocument.Open(b, true))
+        {
+            var workbook = doc.WorkbookPart!.Workbook!;
+            workbook.Append(new DocumentFormat.OpenXml.Spreadsheet.DefinedNames(
+                new DocumentFormat.OpenXml.Spreadsheet.DefinedName("0.2") { Name = "TaxRate" }));
+            doc.WorkbookPart.WorksheetParts.First().Worksheet!
+                .Descendants<DocumentFormat.OpenXml.Spreadsheet.Cell>().First().CellFormula =
+                new DocumentFormat.OpenXml.Spreadsheet.CellFormula(formula);
+        }
+
+        var output = Path.Combine(_testDir, "merged.xlsx");
+        var result = _handler.MergeDocuments(new[] { a, b }, output);
+
+        Assert.False(result.Success);
+        Assert.False(File.Exists(output));
+    }
+
+    [Fact]
+    public void MergeDocuments_KeepsHiddenSheetsHiddenAndColumnWidths()
+    {
+        var a = MakeBook("a.xlsx", ("One", new[] { new[] { "1" } }));
+        var b = MakeBook("b.xlsx", ("Two", new[] { new[] { "2" } }));
+        using (var doc = DocumentFormat.OpenXml.Packaging.SpreadsheetDocument.Open(b, true))
+        {
+            var workbookPart = doc.WorkbookPart!;
+            workbookPart.Workbook!.Sheets!.Elements<DocumentFormat.OpenXml.Spreadsheet.Sheet>().Single().State =
+                DocumentFormat.OpenXml.Spreadsheet.SheetStateValues.Hidden;
+            var worksheet = workbookPart.WorksheetParts.First().Worksheet!;
+            worksheet.InsertAt(new DocumentFormat.OpenXml.Spreadsheet.Columns(
+                new DocumentFormat.OpenXml.Spreadsheet.Column
+                {
+                    Min = 1, Max = 1, Width = 40, CustomWidth = true, Style = 3
+                }), 0);
+        }
+
+        var output = Path.Combine(_testDir, "merged.xlsx");
+        Assert.True(_handler.MergeDocuments(new[] { a, b }, output).Success);
+
+        using var merged = DocumentFormat.OpenXml.Packaging.SpreadsheetDocument.Open(output, false);
+        var two = merged.WorkbookPart!.Workbook!.Sheets!.Elements<DocumentFormat.OpenXml.Spreadsheet.Sheet>()
+            .Single(s => s.Name == "Two");
+        Assert.Equal(DocumentFormat.OpenXml.Spreadsheet.SheetStateValues.Hidden, two.State!.Value);
+        var column = ((DocumentFormat.OpenXml.Packaging.WorksheetPart)merged.WorkbookPart.GetPartById(two.Id!.Value!))
+            .Worksheet!.Descendants<DocumentFormat.OpenXml.Spreadsheet.Column>().Single();
+        Assert.Equal(40d, column.Width!.Value);
+        Assert.Null(column.Style);
+        AssertValid(output);
+    }
 }

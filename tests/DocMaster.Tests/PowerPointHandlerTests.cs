@@ -692,4 +692,65 @@ public class PowerPointHandlerTests : IDisposable
         });
         presentationPart.SlideParts.First().AddPart(layoutPart);
     }
+
+    [Fact]
+    public void MergeDocuments_EveryDeckWithAMaster_GetsUniqueMasterAndLayoutIds()
+    {
+        var a = MakeDeck("a.pptx", "A1");
+        var b = MakeDeck("b.pptx", "B1");
+        var c = MakeDeck("c.pptx", "C1");
+        AddMasterAndLayout(a);
+        AddMasterAndLayout(b);
+        AddMasterAndLayout(c);
+        var output = Path.Combine(_testDir, "merged.pptx");
+
+        var result = _handler.MergeDocuments(new[] { a, b, c }, output);
+
+        Assert.True(result.Success, result.Message);
+        using var doc = DocumentFormat.OpenXml.Packaging.PresentationDocument.Open(output, false);
+        var presentationPart = doc.PresentationPart!;
+        var ids = presentationPart.Presentation!.SlideMasterIdList!
+            .Elements<DocumentFormat.OpenXml.Presentation.SlideMasterId>().Select(m => m.Id!.Value)
+            .Concat(presentationPart.SlideMasterParts.SelectMany(m => m.SlideMaster!.SlideLayoutIdList!
+                .Elements<DocumentFormat.OpenXml.Presentation.SlideLayoutId>().Select(l => l.Id!.Value)))
+            .ToList();
+        Assert.Equal(6, ids.Count);
+        Assert.Equal(ids.Count, ids.Distinct().Count());
+    }
+
+    [Fact]
+    public void MergeDocuments_AppendedVideo_IsCopiedIntoTheNewFile()
+    {
+        var a = MakeDeck("a.pptx", "A1");
+        var b = MakeDeck("b.pptx", "B1");
+        using (var doc = DocumentFormat.OpenXml.Packaging.PresentationDocument.Open(b, true))
+        {
+            var media = doc.CreateMediaDataPart("video/mp4", ".mp4");
+            using (var stream = media.GetStream()) stream.Write(new byte[] { 1, 2, 3, 4 });
+            doc.PresentationPart!.SlideParts.First().AddVideoReferenceRelationship(media);
+        }
+
+        var output = Path.Combine(_testDir, "merged.pptx");
+        var result = _handler.MergeDocuments(new[] { a, b }, output);
+
+        Assert.True(result.Success, result.Message);
+        using var merged = DocumentFormat.OpenXml.Packaging.PresentationDocument.Open(output, false);
+        var slide = merged.PresentationPart!.SlideParts.Single(s => s.DataPartReferenceRelationships.Any());
+        var copied = Assert.Single(slide.DataPartReferenceRelationships).DataPart;
+        using var data = copied.GetStream();
+        Assert.Equal(4, data.Length);
+    }
+
+    [Fact]
+    public void MergeDocuments_FailureKeepsAnExistingOutputFile()
+    {
+        var a = MakeDeck("a.pptx", "A1");
+        var output = Path.Combine(_testDir, "merged.pptx");
+        File.WriteAllText(output, "precious");
+
+        var result = _handler.MergeDocuments(new[] { a, Path.Combine(_testDir, "missing.pptx") }, output);
+
+        Assert.False(result.Success);
+        Assert.Equal("precious", File.ReadAllText(output));
+    }
 }
