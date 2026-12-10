@@ -374,6 +374,42 @@ public class PowerPointHandler : IDocumentHandler, IPasswordRemover, IDocumentCr
     }
 
     /// <summary>
+    /// Read every table on the slides as rows of cell text, in slide order. Merged cells keep their text
+    /// in the first position.
+    /// </summary>
+    public List<List<List<string>>> ReadTables(string filePath)
+    {
+        if (Word.WordHandler.IsFileEncrypted(filePath))
+            throw new InvalidOperationException("File is encrypted.");
+
+        using var doc = PresentationDocument.Open(filePath, false);
+        var presentationPart = doc.PresentationPart;
+        var slideIds = presentationPart?.Presentation?.SlideIdList?.Elements<SlideId>()
+                       ?? Enumerable.Empty<SlideId>();
+
+        return slideIds
+            .Select(id => (SlidePart)presentationPart!.GetPartById(id.RelationshipId!))
+            .SelectMany(slide => slide.Slide!.Descendants<Drawing.Table>())
+            .Select(table => table.Elements<Drawing.TableRow>()
+                .Select(row => row.Elements<Drawing.TableCell>()
+                    .Select(cell => cell.HorizontalMerge?.Value == true || cell.VerticalMerge?.Value == true
+                        ? string.Empty
+                        : ReadCellText(cell))
+                    .ToList())
+                .ToList())
+            .ToList();
+    }
+
+    private static string ReadCellText(Drawing.TableCell cell) =>
+        string.Join("\n", cell.TextBody?.Elements<Drawing.Paragraph>().Select(paragraph =>
+            string.Concat(paragraph.Descendants().Select(e => e switch
+            {
+                Drawing.Text text => text.Text,
+                Drawing.Break => "\n",
+                _ => string.Empty
+            }))) ?? Enumerable.Empty<string>());
+
+    /// <summary>
     /// Check if the presentation has protection
     /// </summary>
     public bool IsProtected(string filePath)

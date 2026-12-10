@@ -20,7 +20,7 @@ Created by **Heera Sharma**.
 | Find & Replace | Yes | Yes | Yes | Yes | — |
 | Merge documents | Yes | — | — | — | Yes |
 | Extract pages | — | By sheet | By slide | By row range | Yes |
-| Read cell/sheet data | — | Yes | — | Yes | — |
+| Read cell/sheet data | Tables | Yes | Tables | Yes | — |
 | Convert formats | — | XLSX to CSV | — | CSV to XLSX | — |
 | Batch operations | Protection removal | Protection removal | Protection removal | — | Protection removal |
 | Directory scanning | Yes | Yes | Yes | Yes | Yes |
@@ -28,7 +28,8 @@ Created by **Heera Sharma**.
 ¹ Office files that need a password to open cannot be decrypted.  
 ² PDF protection removal needs the owner password.  
 Find & Replace leaves Excel table header cells unchanged, and CSV/TSV files must be UTF-8 or UTF-16.  
-Extraction is refused when removed content would stay in the new file, for example a chart or pivot table built on a removed sheet. It has not yet been checked against files opened in Microsoft Office.
+Extraction is refused when removed content would stay in the new file, for example a chart or pivot table built on a removed sheet. It has not yet been checked against files opened in Microsoft Office.  
+Reading tables from Word covers the document body only, not headers, footers or text boxes.
 
 ---
 
@@ -104,6 +105,9 @@ engine.Word.FindAndReplace("in.docx", "out.docx", "old text", "new text");
 engine.Word.MergeDocuments(new[] { "doc1.docx", "doc2.docx" }, "merged.docx");
 
 List<string> paragraphs = engine.Word.GetParagraphs("doc.docx");
+
+// Tables as rows of cell text. Merged cells keep their text in the first position
+List<List<List<string>>> tables = engine.Word.ReadTables("doc.docx");
 int words = engine.Word.GetWordCount("doc.docx");
 ```
 
@@ -137,6 +141,7 @@ engine.PowerPoint.CreateWithSlides("deck.pptx", slides);
 
 int count = engine.PowerPoint.GetSlideCount("deck.pptx");
 string slideText = engine.PowerPoint.GetSlideText("deck.pptx", 1);
+List<List<List<string>>> deckTables = engine.PowerPoint.ReadTables("deck.pptx");
 
 // Slides and speaker notes
 engine.PowerPoint.FindAndReplace("in.pptx", "out.pptx", "old text", "new text");
